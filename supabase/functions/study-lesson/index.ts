@@ -4,6 +4,9 @@
 // ・lesson     ：章の本文から、5〜10分ずつの単元に分けた授業（説明・読み上げ用の文・確認問題）を作って保存する
 // ・lesson_ask ：授業の途中の質問に答える
 // ・tts        ：AIの声で読み上げる（音声はその場で返すだけで保存しない）
+// ・ocr_kick   ：スマホがファイル置き場（study-pages）に預けたページ画像を、AIのまとめ処理（バッチ・半額）に出す
+// ・ocr_cron   ：5分おきの自動実行。預けられた画像をまとめ処理に出し、終わったものの結果を受け取って保存し、
+//                そのブックの読み取りが全部終わったら章とページの対応づけまで行う。画像は出したらすぐ消す
 //
 // 使う Secrets（ほかのアプリと共用・設定済み）:
 //   ANTHROPIC_API_KEY … 読み取り・授業
@@ -12,6 +15,11 @@
 // モデルは共通設定（app_settings: study/ocr_model, lesson_model, tts_model）から読む
 
 import { createClient } from "npm:@supabase/supabase-js@2";
+function encodeBase64(u8: Uint8Array): string {
+  let bin = "";
+  for (let i = 0; i < u8.length; i += 0x8000) bin += String.fromCharCode(...u8.subarray(i, i + 0x8000));
+  return btoa(bin);
+}
 
 const norm = (k: string) => k.toUpperCase().replace(/[^A-Z0-9]/g, "");
 function env(name: string, ...aliases: string[]): string {
@@ -343,12 +351,126 @@ async function tts(body: any) {
   return new Response(r.body, { headers: { ...CORS, "Content-Type": "audio/mpeg" } });
 }
 
+
+// ── まとめ処理（バッチ）での読み取り ──
+const BUCKET = "study-pages";
+const OCR_SYSTEM = "あなたは教科書の書き起こしの専門家です。日本語の文章・数式・表を一字一句正確に書き起こします。読めない文字は〔？〕と書きます。";
+async function anth(path: string, init: RequestInit = {}) {
+  const r = await fetch(`https://api.anthropic.com/v1/${path}`, {
+    ...init,
+    headers: { "x-api-key": ANTHROPIC_API_KEY, "anthropic-version": "2023-06-01", "content-type": "application/json", ...(init.headers ?? {}) },
+  });
+  if (!r.ok) throw new HttpError(502, `AIエラー (${r.status}): ${(await r.text()).slice(0, 300)}`);
+  return r;
+}
+// 預けられた画像を、まとめ処理に出す（1回に最大 maxPages ページ）
+async function submitBook(uid: string, bookId: string, maxPages = 120) {
+  // 同じブックを同時に出さないように、簡単な目印を置く（3分たったら無効）
+  const lockKey = `ocr_lock:${bookId}`;
+  const { data: lk } = await admin.from("sd_config").select("value").eq("key", lockKey).maybeSingle();
+  if (lk && Date.now() - Number(lk.value) < 180_000) return 0;
+  await admin.from("sd_config").upsert({ key: lockKey, value: String(Date.now()) });
+  try { return await submitBookInner(uid, bookId, maxPages); } finally { await admin.from("sd_config").delete().eq("key", lockKey); }
+}
+async function submitBookInner(uid: string, bookId: string, maxPages: number) {
+  const prefix = `${uid}/${bookId}`;
+  const { data: files } = await admin.storage.from(BUCKET).list(prefix, { limit: 1000 });
+  const nums = (files ?? []).map((f) => Number(f.name.replace(/\.jpg$/, ""))).filter((n) => Number.isInteger(n) && n > 0).sort((a, b) => a - b).slice(0, maxPages);
+  if (!nums.length) return 0;
+  const { data: book } = await admin.from("sd_books").select("title,exam").eq("id", bookId).single();
+  const model = await setting("ocr_model", DEFAULT_MODEL);
+  let submitted = 0;
+  for (let i = 0; i < nums.length; i += 30) {
+    const chunk = nums.slice(i, i + 30);
+    // deno-lint-ignore no-explicit-any
+    const requests: any[] = [];
+    const ok: number[] = [];
+    for (const n of chunk) {
+      const { data: blob } = await admin.storage.from(BUCKET).download(`${prefix}/${n}.jpg`);
+      if (!blob) continue;
+      const b64 = encodeBase64(new Uint8Array(await blob.arrayBuffer()));
+      requests.push({
+        custom_id: `p${n}`,
+        params: {
+          model, max_tokens: 8000, system: OCR_SYSTEM,
+          tools: [OCR_TOOL], tool_choice: { type: "tool", name: OCR_TOOL.name },
+          messages: [{ role: "user", content: [
+            { type: "text", text: `【${n}ページ】` },
+            { type: "image", source: { type: "base64", media_type: "image/jpeg", data: b64 } },
+            { type: "text", text: `上の1ページ（${book?.exam || book?.title || ""}の教科書）の文字を、正確に書き起こしてください。要約や省略はしないでください。no は ${n} にしてください。` },
+          ] }],
+        },
+      });
+      ok.push(n);
+    }
+    if (!requests.length) continue;
+    const r = await anth("messages/batches", { method: "POST", body: JSON.stringify({ requests }) });
+    const b = await r.json();
+    await admin.from("sd_ocr_jobs").insert({ user_id: uid, book_id: bookId, batch_id: b.id, pages: ok, status: "submitted" });
+    await admin.storage.from(BUCKET).remove(ok.map((n) => `${prefix}/${n}.jpg`));
+    submitted += ok.length;
+  }
+  return submitted;
+}
+// 終わったまとめ処理の結果を受け取って保存する
+async function pollJobs() {
+  const { data: jobs } = await admin.from("sd_ocr_jobs").select("*").eq("status", "submitted").order("created_at").limit(50);
+  const touched = new Map<string, string>(); // book_id -> user_id
+  for (const job of jobs ?? []) {
+    try {
+      const st = await (await anth(`messages/batches/${job.batch_id}`)).json();
+      if (st.processing_status !== "ended") continue;
+      const text = await (await anth(st.results_url.replace("https://api.anthropic.com/v1/", ""))).text();
+      // deno-lint-ignore no-explicit-any
+      const rows: any[] = [];
+      const failed: number[] = [];
+      for (const line of text.split("\n")) {
+        if (!line.trim()) continue;
+        const r = JSON.parse(line);
+        const n = Number(String(r.custom_id).slice(1));
+        // deno-lint-ignore no-explicit-any
+        const tu = r.result?.type === "succeeded" ? (r.result.message?.content ?? []).find((c: any) => c.type === "tool_use") : null;
+        if (!tu) { failed.push(n); continue; }
+        // deno-lint-ignore no-explicit-any
+        const pg = (tu.input?.pages ?? []).find((p: any) => p?.no === n) ?? (tu.input?.pages ?? [])[0];
+        rows.push({ user_id: job.user_id, book_id: job.book_id, page_no: n, text: String(pg?.text ?? "").slice(0, 20000) });
+      }
+      if (rows.length) await admin.from("sd_pages").upsert(rows, { onConflict: "book_id,page_no" });
+      await admin.from("sd_ocr_jobs").update({ status: "done", failed, updated_at: new Date().toISOString() }).eq("id", job.id);
+      touched.set(job.book_id, job.user_id);
+    } catch (e) {
+      console.error("poll", job.id, e);
+      await admin.from("sd_ocr_jobs").update({ error: String(e).slice(0, 500), updated_at: new Date().toISOString() }).eq("id", job.id);
+    }
+  }
+  // 読み取りが全部終わったブックは、章とページの対応づけまで済ませる
+  for (const [bookId, uid] of touched) {
+    const { count } = await admin.from("sd_ocr_jobs").select("id", { count: "exact", head: true }).eq("book_id", bookId).eq("status", "submitted");
+    const { data: files } = await admin.storage.from(BUCKET).list(`${uid}/${bookId}`, { limit: 1 });
+    if ((count ?? 0) === 0 && !(files ?? []).length) {
+      try { await structure(uid, { book_id: bookId }); } catch (e) { console.error("structure", bookId, e); }
+    }
+  }
+  return touched.size;
+}
+async function ocrCron(req: Request) {
+  const key = req.headers.get("x-cron-key") ?? "";
+  const { data } = await admin.from("sd_config").select("value").eq("key", "cron_key").single();
+  if (!key || !data?.value || key !== data.value) throw new HttpError(401, "unauthorized");
+  const { data: books } = await admin.from("sd_books").select("id,user_id").not("pdf_pages", "is", null);
+  let submitted = 0;
+  for (const b of books ?? []) { try { submitted += await submitBook(b.user_id, b.id); } catch (e) { console.error("submit", b.id, e); } }
+  const finished = await pollJobs();
+  return { submitted, finished };
+}
+
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: CORS });
   if (req.method !== "POST") return json({ error: "POST only" }, 405);
   try {
     // deno-lint-ignore no-explicit-any
     const body: any = await req.json().catch(() => ({}));
+    if (body.action === "ocr_cron") return json(await ocrCron(req));
     const uid = await whoami(req);
     switch (body.action) {
       case "ocr": return json(await ocr(uid, body));
@@ -356,6 +478,7 @@ Deno.serve(async (req) => {
       case "lesson": return json(await lesson(uid, body));
       case "lesson_ask": return json(await lessonAsk(uid, body));
       case "tts": return await tts(body);
+      case "ocr_kick": { await ownBook(uid, String(body.book_id ?? "")); return json({ submitted: await submitBook(uid, String(body.book_id), 60) }); }
       default: return json({ error: "unknown action" }, 400);
     }
   } catch (e) {

@@ -68,7 +68,7 @@ async function pickPhotos(camera, max) {
     inp.onchange = async e => {
       const files = [...e.target.files].slice(0, max); inp.value = "";
       const out = [];
-      for (const f of files) { try { const b = await shrink(f); out.push({ url: URL.createObjectURL(b), b64: await toB64(b) }); } catch { toast("読み込めない写真がありました"); } }
+      for (const f of files) { try { const b = await shrink(f); out.push({ url: URL.createObjectURL(b), b64: await toB64(b), blob: b }); } catch { toast("読み込めない写真がありました"); } }
       res(out);
     };
     inp.click();
@@ -801,6 +801,12 @@ async function timerTick() {
   if (T.state !== "run") document.title = "勉強ノート";
 }
 setInterval(timerTick, 500);
+let lastLoad = Date.now();
+document.addEventListener("visibilitychange", async () => {
+  if (document.hidden || !user || Date.now() - lastLoad < 3 * 60_000) return;
+  if (!["shelf", "book", "pdf", "calendar"].includes(S.view)) return;
+  lastLoad = Date.now(); await loadAll(); render();
+});
 document.addEventListener("visibilitychange", () => { if (!document.hidden) timerTick(); });
 
 VIEWS.timer = () => {
@@ -1136,8 +1142,10 @@ VIEWS.pdf = async () => {
   const items = [["📚 本棚", () => go("shelf")], [`${b.icon} ${b.title}`, () => go("book", { tab: "plan" })]];
   const job = pdfJob && pdfJob.bookId === b.id ? pdfJob : null;
   const pj = photoJob && photoJob.bookId === b.id ? photoJob : null;
-  const done = job ? job.done : await pageDoneSet(b.id);
+  const done = await pageDoneSet(b.id);
+  const server = await serverPages(b);
   const total = Math.max(job?.total || b.pdf_pages || 0, done.size ? Math.max(...done) : 0);
+  const waiting = [...server].filter(n => !done.has(n)).length;
   const pct = total ? Math.round(done.size / total * 100) : 0;
   const linked = chaptersOf(b.id).filter(c => c.page_from).length;
   const busy = job?.running || pj?.running;
@@ -1149,21 +1157,25 @@ VIEWS.pdf = async () => {
       <div class="prop"><span class="k">📈 読み取り</span><span class="v">${done.size} / ${total}ページ（${pct}%）<div class="bar"><i style="width:${pct}%"></i></div></span></div>
       <div class="prop"><span class="k">📚 授業できる章</span><span class="v">${linked}章</span></div>
     </div>` : ""}
-    ${job?.running ? `<div class="callout blue"><span class="ci">⏳</span><div><b>読み取り中です</b>（${job.status || ""}）<br>この画面を開いたままにしてください。画面を閉じても、読み取ったページは保存されているので、同じPDFを選べば続きから再開できます。</div></div>
+    ${job?.running ? `<div class="callout blue"><span class="ci">📤</span><div><b>ページの画像を送っています</b>（${job.status || ""}）<br>送り終わるまで（数分）この画面を開いたままにしてください。途中で閉じても、同じPDFを選べば送れていないページから再開できます。</div></div>
       <div class="btns"><button class="btn ghost" id="stop">一時停止</button></div>` : ""}
-    ${pj && (pj.running || pj.queue.length) ? `<div class="callout blue"><span class="ci">⏳</span><div><b>写真を読み取り中です</b>（残り${pj.queue.length + pj.inflight}枚）<br>読み取っている間も、続けて撮れます。終わるまで画面は開いたままにしてください。</div></div>` : ""}
+    ${pj && (pj.running || pj.queue.length) ? `<div class="callout blue"><span class="ci">📤</span><div><b>写真を送っています</b>（残り${pj.queue.length + pj.inflight}枚）<br>送っている間も、続けて撮れます。送り終わるまで画面は開いたままにしてください。</div></div>` : ""}
+    ${!busy && waiting ? `<div class="callout green"><span class="ci">🌙</span><div><b>サーバーで読み取り中です（${waiting}ページ）</b><br>スマホは閉じて大丈夫です。早ければ数分、混んでいると数時間かかります。全部終わると、章とページの対応づけまで自動で行います。</div></div>
+      <div class="btns"><button class="btn ghost" id="reload">🔄 状況を更新</button></div>` : ""}
+    ${!busy && !waiting && total && done.size < total ? `<div class="callout yellow"><span class="ci">⚠️</span><div>${total - done.size}ページがまだ読み取れていません。PDFなら同じPDFを選ぶと、足りないページだけ送り直します。</div></div>` : ""}
     ${job?.error || pj?.error ? `<div class="callout red"><span class="ci">⚠️</span><div>${esc(job?.error || pj?.error)}</div></div>` : ""}
     <h2>📷 写真で取り込む</h2>
     <p class="small" style="margin-top:0">教科書を開いて、1ページずつ順番に撮ってください。撮った順にページ番号が付き、いまの${total ? `${total}ページ目のあと（${total + 1}ページ目から）` : "1ページ目から"}に追加されます。見開きなら2ページまとめて1枚でも大丈夫です。</p>
     <div class="btns"><button class="btn" id="pCam" ${job?.running ? "disabled" : ""}>📷 ページを撮る</button><button class="btn ghost" id="pLib" ${job?.running ? "disabled" : ""}>🖼 写真から選ぶ</button></div>
     <h2>📄 PDFで取り込む</h2>
-    ${job?.running ? "" : `<div class="btns"><button class="btn ghost" id="pick" ${pj?.running ? "disabled" : ""}>${job && done.size < total ? "📄 同じPDFを選んで続きから読み取る" : "📄 PDFを選ぶ"}</button></div>`}
-    ${total && !busy && done.size >= total ? `<h2>🧩 仕上げ</h2><p class="small" style="margin-top:0">撮り終わったら（または撮り足したら）押してください。章とページの対応を作り直します。</p><div class="btns"><button class="btn dark" id="struct">🧩 章とページの対応を作る</button></div>` : ""}
-    <div class="callout"><span class="ci">💴</span><div>読み取りは1ページ約2円です（200ページで約360円、最初の1回だけ）。1ページ10秒ほどかかります。</div></div>
+    ${job?.running ? "" : `<div class="btns"><button class="btn ghost" id="pick" ${pj?.running ? "disabled" : ""}>${total && done.size + waiting < total && !/写真/.test(b.pdf_name || "") ? "📄 同じPDFを選んで続きから送る" : "📄 PDFを選ぶ"}</button></div>`}
+    ${total && !busy && !waiting && done.size ? `<h2>🧩 仕上げ</h2><p class="small" style="margin-top:0">読み取りが全部終わると自動で行いますが、章の分け方がおかしいときや撮り足したあとは、ここから作り直せます。</p><div class="btns"><button class="btn dark" id="struct">🧩 章とページの対応を作る</button></div>` : ""}
+    <div class="callout"><span class="ci">💴</span><div>読み取りは1ページ約1円です（200ページで約180円、最初の1回だけ）。スマホから送るのは数分で、読み取りはサーバーでまとめて行います。</div></div>
     <input type="file" id="pdfFile" accept="application/pdf" class="hidden">`;
   bindCrumb(items);
   $("stop") && ($("stop").onclick = () => { job.stop = true; job.status = "止めています…"; VIEWS.pdf(); });
   $("struct") && ($("struct").onclick = () => runStructure(b));
+  $("reload") && ($("reload").onclick = async () => { await loadAll(); VIEWS.pdf(); });
   $("pick") && ($("pick").onclick = () => $("pdfFile").click());
   $("pdfFile").onchange = e => { const f = e.target.files[0]; e.target.value = ""; if (f) runPdf(b, f); };
   $("pCam").onclick = () => addPhotoPages(b, true, total);
@@ -1178,7 +1190,7 @@ async function addPhotoPages(b, camera, total) {
   if (!photoJob || photoJob.bookId !== b.id) photoJob = { bookId: b.id, queue: [], inflight: 0, running: false, next: total + 1, error: null };
   const pj = photoJob;
   pj.next = Math.max(pj.next, total + 1);
-  for (const p of pics) { pj.queue.push({ no: pj.next++, b64: p.b64 }); URL.revokeObjectURL(p.url); }
+  for (const p of pics) { pj.queue.push({ no: pj.next++, blob: p.blob }); URL.revokeObjectURL(p.url); }
   pj.error = null;
   const maxNo = pj.next - 1;
   if (!b.pdf_pages || maxNo > b.pdf_pages) {
@@ -1202,8 +1214,7 @@ async function runPhotoQueue(b) {
       const batch = pj.queue.splice(0, 2);
       pj.inflight += batch.length;
       try {
-        const { data, error } = await sb.functions.invoke(FN_L, { body: { action: "ocr", book_id: b.id, pages: batch } });
-        if (error || data?.error) { let m = data?.error || error.message; try { m = (await error.context.json()).error || m; } catch {} throw new Error(m); }
+        for (const it of batch) await uploadPage(b, it.no, it.blob);
       } catch (e) {
         fails++; console.error(e);
         pj.queue.unshift(...batch);
@@ -1215,8 +1226,21 @@ async function runPhotoQueue(b) {
   try { lock?.release(); } catch {}
   pj.running = false;
   if (pj.error) pj.queue = [];
+  await kickOcr(b);
   refresh();
-  if (!pj.error) toast("写真の読み取りが終わりました。撮り終わったら「章とページの対応を作る」を押してください", 4500);
+  if (!pj.error) toast("写真を送り終わりました。読み取りはサーバーで進むので、スマホを閉じて大丈夫です", 4500);
+}
+async function uploadPage(b, n, blob) {
+  const path = `${user.id}/${b.id}/${n}.jpg`;
+  for (let i = 0; i < 3; i++) {
+    const { error } = await sb.storage.from("study-pages").upload(path, blob, { upsert: true, contentType: "image/jpeg" });
+    if (!error) return;
+    if (i === 2) throw new Error(error.message);
+    await new Promise(r => setTimeout(r, 1500 * (i + 1)));
+  }
+}
+async function kickOcr(b) {
+  try { await sb.functions.invoke(FN_L, { body: { action: "ocr_kick", book_id: b.id } }); } catch (e) { console.error(e); }
 }
 async function runPdf(b, file) {
   let doc;
@@ -1233,12 +1257,14 @@ async function runPdf(b, file) {
   await sb.from("sd_books").update({ pdf_pages: total, pdf_name: file.name.slice(0, 200) }).eq("id", b.id);
   b.pdf_pages = total; b.pdf_name = file.name;
   const done = await pageDoneSet(b.id);
-  const job = pdfJob = { bookId: b.id, total, done, running: true, stop: false, name: file.name, status: "準備中", error: null };
+  const inServer = await serverPages(b);
+  const job = pdfJob = { bookId: b.id, total, done, running: true, stop: false, name: file.name, status: "準備中", error: null, sent: 0, toSend: 0 };
   let lock = null;
   try { lock = await navigator.wakeLock?.request("screen"); } catch {}
   const refresh = () => { if (S.view === "pdf") VIEWS.pdf(); };
+  const todo = []; for (let i = 1; i <= total; i++) if (!done.has(i) && !inServer.has(i)) todo.push(i);
+  job.toSend = todo.length;
   refresh();
-  const todo = []; for (let i = 1; i <= total; i++) if (!done.has(i)) todo.push(i);
   const render = async n => {
     const page = await doc.getPage(n);
     const v1 = page.getViewport({ scale: 1 });
@@ -1248,34 +1274,41 @@ async function runPdf(b, file) {
     const ctx = c.getContext("2d"); ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, c.width, c.height);
     await page.render({ canvasContext: ctx, viewport: vp }).promise;
     const blob = await new Promise(r => c.toBlob(r, "image/jpeg", 0.8));
-    page.cleanup();
-    return toB64(blob);
+    page.cleanup(); c.width = c.height = 0;
+    return blob;
   };
-  const batches = []; for (let i = 0; i < todo.length; i += 2) batches.push(todo.slice(i, i + 2));
-  let idx = 0, fails = 0;
+  let idx = 0, fails = 0, lastKick = 0;
   const worker = async () => {
-    while (!job.stop && idx < batches.length) {
-      const batch = batches[idx++];
+    while (!job.stop && idx < todo.length) {
+      const n = todo[idx++];
       try {
-        const pages = [];
-        for (const n of batch) pages.push({ no: n, b64: await render(n) });
-        const { data, error } = await sb.functions.invoke(FN_L, { body: { action: "ocr", book_id: b.id, pages } });
-        if (error || data?.error) { let m = data?.error || error.message; try { m = (await error.context.json()).error || m; } catch {} throw new Error(m); }
-        data.done.forEach(n => done.add(n));
-        job.status = `${done.size} / ${total}ページ`;
+        await uploadPage(b, n, await render(n));
+        job.sent++;
+        job.status = `${job.sent} / ${job.toSend}ページを送信`;
+        // 30ページ送るごとに、先にAIへ回しておく
+        if (job.sent - lastKick >= 30) { lastKick = job.sent; kickOcr(b); }
         refresh();
       } catch (e) {
         fails++; console.error(e);
-        if (fails >= 4) { job.stop = true; job.error = "読み取りに何度か失敗しました：" + e.message + "　もう一度PDFを選ぶと続きから再開できます。"; }
+        if (fails >= 4) { job.stop = true; job.error = "送信に何度か失敗しました：" + e.message + "　もう一度同じPDFを選ぶと、送れていないページから再開します。"; }
       }
     }
   };
-  job.status = `${done.size} / ${total}ページ`; refresh();
   await Promise.all([worker(), worker(), worker()]);
   try { lock?.release(); } catch {}
   job.running = false;
-  if (!job.stop && done.size >= total) { refresh(); await runStructure(b); }
-  else refresh();
+  if (job.sent) await kickOcr(b);
+  if (!job.stop && !job.error) { job.finished = true; toast("送り終わりました。もうスマホを閉じて大丈夫です", 4500); }
+  refresh();
+}
+// サーバーで読み取り待ち・読み取り中のページ
+async function serverPages(b) {
+  const set = new Set();
+  const { data: jobs } = await sb.from("sd_ocr_jobs").select("pages").eq("book_id", b.id).eq("status", "submitted");
+  (jobs || []).forEach(j => (j.pages || []).forEach(n => set.add(n)));
+  const { data: files } = await sb.storage.from("study-pages").list(`${user.id}/${b.id}`, { limit: 1000 });
+  (files || []).forEach(f => { const n = parseInt(f.name, 10); if (n > 0) set.add(n); });
+  return set;
 }
 async function runStructure(b) {
   overlay(true, "章とページの対応を作っています…", "1分ほどかかります");
