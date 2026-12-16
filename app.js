@@ -129,21 +129,57 @@ function weekSummary(book) {
   return [...groups.entries()].sort((a, b) => b[0] - a[0]).map(([m, ds]) => `${ds.join("")} ${m ? m + "分" : "休み"}`).join("・");
 }
 
-/* 学習計画：残りの章を、曜日ごとの勉強時間で前から順に割り振る */
+
+/* ページ数・自分のペース・ポモドーロの数 */
+function pageCount(c) {
+  if (c.page_from && c.page_to) return c.page_to - c.page_from + 1;
+  const m = String(c.pages || "").match(/(\d+)\s*[-〜~ー–]\s*(\d+)/);
+  return m ? Math.max(1, +m[2] - +m[1] + 1) : (/^\d+$/.test(String(c.pages || "").trim()) ? 1 : 0);
+}
+const spentOn = cid => sessions.filter(s => s.chapter_id === cid).reduce((n, s) => n + s.minutes, 0);
+// 完了した章の「実際にかかった時間 ÷ 目安」から、このブックでの自分のペースを出す（0.5〜2.5倍）
+function paceOf(book) {
+  let act = 0, est = 0, n = 0;
+  for (const c of chaptersOf(book.id)) {
+    if (c.status !== "done") continue;
+    const sp = spentOn(c.id);
+    if (sp < 5) continue;
+    act += sp; est += Math.max(10, c.est_min || 60); n++;
+  }
+  if (!n) return { f: 1, n: 0 };
+  return { f: Math.min(2.5, Math.max(0.5, act / est)), n };
+}
+const adjMin = (c, f) => Math.round(Math.max(10, c.est_min || 60) * f / 5) * 5;
+// まだ残っている時間（学習中の章は、勉強した分を引く）
+function remainMin(c, f) {
+  const adj = adjMin(c, f);
+  if (c.status === "done") return 0;
+  if (c.status !== "doing") return adj;
+  const sp = spentOn(c.id);
+  return sp ? Math.max(Math.ceil(adj * 0.2), adj - sp) : Math.ceil(adj / 2);
+}
+const pomos = min => Math.max(1, Math.ceil(min / (T?.focusMin || 25)));
+function volLabel(c, f) {
+  const pg = pageCount(c);
+  const m = c.status === "doing" ? remainMin(c, f) : adjMin(c, f);
+  return `🍅×${pomos(m)}（${c.status === "doing" ? "残り" : ""}約${hm(m)}${pg ? `・${pg}ページ` : ""}）`;
+}
+
+/* 学習計画：残りの章を、曜日ごとの勉強時間で前から順に割り振る（自分のペースで目安を補正） */
 function plan(book) {
   const chs = chaptersOf(book.id);
   const res = {}, starts = {};
   const today = ymd();
   let day = today;
   const wk = weekMin(book);
+  const pf = paceOf(book).f;
   const cap = d => wk[parseYmd(d).getDay()];
   const nextDay = () => { let g = 0; do { day = addDays(day, 1); left = cap(day); } while (left <= 0 && g++ < 14); };
   let left = Math.max(0, cap(day) - minutesOn(day, book.id));
   let finish = null;
   for (const c of chs) {
     if (c.status === "done") continue;
-    let need = Math.max(10, c.est_min || 60);
-    if (c.status === "doing") need = Math.ceil(need / 2);
+    let need = remainMin(c, pf);
     let guard = 0;
     if (left <= 0) nextDay();
     starts[c.id] = day;
@@ -213,7 +249,7 @@ VIEWS.shelf = () => {
     </div></div>
     ${todo.length ? `<h2>今日やること</h2><div class="db">${todo.slice(0, 5).map(({ b, c }) => `
       <button class="r" data-ch="${c.id}"><span class="chk ${c.status}">${c.status === "done" ? "✓" : ""}</span>
-        <span class="t">${esc(c.title)}<div class="s">${esc(b.icon)} ${esc(b.title)}　${c.pages ? "p." + esc(c.pages) + "　" : ""}目安${hm(c.est_min)}</div></span>
+        <span class="t">${esc(c.title)}<div class="s">${esc(b.icon)} ${esc(b.title)}　${volLabel(c, paceOf(b).f)}</div></span>
         <span class="e"><span class="tag ${c.status}">${STATUS[c.status]}</span></span></button>`).join("")}</div>` : ""}
     ${due ? `<div class="btns"><button class="btn dark" id="reviewAll">✏️ 今日の復習 ${due}問を解く</button></div>` : ""}
     <h2>ブック</h2>
@@ -313,6 +349,7 @@ VIEWS.book = () => {
       <div class="prop"><span class="k">📅 受験日</span><button class="v" id="pDate">${b.exam_date ? `${md_(b.exam_date)}　<span class="tag ${daysBetween(today, b.exam_date) < 14 ? "warn" : ""}">あと${daysBetween(today, b.exam_date)}日</span>` : `<span class="empty-v">未定（タップで設定）</span>`}</button></div>
       <div class="prop"><span class="k">⏰ 1日の目安</span><span class="v">${esc(weekSummary(b))}</span></div>
       <div class="prop"><span class="k">📈 進捗</span><span class="v">${chs.length ? `${done}/${chs.length}章（${pct}%）<div class="bar"><i style="width:${pct}%"></i></div>` : `<span class="empty-v">—</span>`}</span></div>
+      <div class="prop"><span class="k">⚡ ペース</span><span class="v">${(() => { const pc = paceOf(b); return pc.n ? `目安の<b>${pc.f.toFixed(1)}倍</b> <span class="small">（完了した${pc.n}章の記録から。予定もこのペースで計算）</span>` : `<span class="empty-v">章を完了すると、実際にかかった時間から計算します</span>`; })()}</span></div>
       <div class="prop"><span class="k">⏱️ 勉強時間</span><span class="v">合計 ${hm(total)}　<span class="small">今日 ${hm(minutesOn(today, b.id))}</span></span></div>
     </div>
     ${paceBox}
@@ -343,6 +380,7 @@ function setExamDate(b) {
 
 function tabPlan(b, chs, p) {
   const body = $("tabbody");
+  const pf = paceOf(b).f;
   if (!chs.length) {
     body.innerHTML = `
       <div class="callout blue"><span class="ci">📷</span><div><b>目次を撮ってカリキュラムを作りましょう</b><br>目次のページを撮ると、AIが勉強しやすい単位に分けて、1日の目安から予定を組みます。</div></div>
@@ -371,7 +409,7 @@ function tabPlan(b, chs, p) {
       const late = pd && pd < today;
       return `<button class="r" data-ch="${c.id}">
         <span class="chk ${c.status}" data-toggle="${c.id}">${c.status === "done" ? "✓" : ""}</span>
-        <span class="t">${esc(c.title)}<div class="s">${c.pages ? "p." + esc(c.pages) + "　" : ""}目安${hm(c.est_min)}${qn.length ? `　✏️${qn.length}問` : ""}</div></span>
+        <span class="t">${esc(c.title)}<div class="s">${c.pages ? "p." + esc(c.pages) + "　" : ""}${c.status === "done" ? (spentOn(c.id) ? `実際 ${hm(spentOn(c.id))}` : "") : volLabel(c, pf)}${qn.length ? `　✏️${qn.length}問` : ""}</div></span>
         <span class="e">${c.status === "done" ? `<span class="tag done">完了</span>` : pd ? `<span class="tag ${pd === today ? "doing" : late ? "warn" : ""}">${pd === today ? "今日" : md_(pd)}</span>` : ""}</span>
       </button>`;
     }).join("")}</div>`).join("")
@@ -571,7 +609,8 @@ VIEWS.chapter = () => {
       ${c.part ? `<div class="prop"><span class="k">📂 章</span><span class="v">${esc(c.part)}</span></div>` : ""}
       <div class="prop"><span class="k">📖 ページ</span><span class="v">${c.pages ? "p." + esc(c.pages) : `<span class="empty-v">—</span>`}</span></div>
       <div class="prop"><span class="k">📅 予定</span><span class="v">${c.status === "done" ? `<span class="tag done">完了</span>` : pd ? md_(pd) : "—"}</span></div>
-      <div class="prop"><span class="k">⏱️ 勉強時間</span><span class="v">${hm(mins)} <span class="small">／ 目安 ${hm(c.est_min)}</span></span></div>
+      <div class="prop"><span class="k">⏱️ 勉強時間</span><span class="v">${hm(mins)} <span class="small">／ 目安 ${hm(adjMin(c, paceOf(b).f))}${paceOf(b).n ? `（あなたのペースで補正。元の目安 ${hm(c.est_min)}）` : ""}</span></span></div>
+      <div class="prop"><span class="k">🍅 分量</span><span class="v">${c.status === "done" ? "完了" : volLabel(c, paceOf(b).f)}</span></div>
       <div class="prop"><span class="k">✏️ 確認問題</span><span class="v">${q.length ? `${q.length}問・正答率 ${cc + ww ? Math.round(cc / (cc + ww) * 100) + "%" : "—"}` : `<span class="empty-v">まだありません</span>`}</span></div>
     </div>
     ${c.tip ? `<div class="callout"><span class="ci">💡</span><div>${esc(c.tip)}</div></div>` : ""}
