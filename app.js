@@ -301,8 +301,8 @@ VIEWS.book = () => {
     ${paceBox}
     <div class="vtabs" id="vtabs">
       <button data-t="plan">📋 カリキュラム</button>
-      <button data-t="quiz">✏️ 確認問題</button>
       <button data-t="ask">💬 質問</button>
+      <button data-t="quiz">✏️ 確認問題</button>
       <button data-t="set">⚙️ 設定</button>
     </div>
     <div id="tabbody"></div>`;
