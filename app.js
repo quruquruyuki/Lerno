@@ -780,9 +780,12 @@ async function timerTick() {
     if (was === "focus") {
       T.count++;
       await logSession(T.focusMin);
+      // 休憩は「集中が終わった時刻」から数える（画面を閉じていても休憩は進む）
+      const base = T.endAt;
       T.mode = T.count % 4 === 0 ? "long" : "break";
-      T.state = "run"; T.startAt = Date.now(); T.endAt = Date.now() + modeLen(T.mode);
-      toast(`🍅 ${T.focusMin}分おつかれさま！休憩しましょう`, 4000);
+      T.state = "run"; T.startAt = base; T.endAt = base + modeLen(T.mode);
+      if (Date.now() >= T.endAt) { T.mode = "focus"; T.state = "idle"; toast("休憩も終わっています。次のポモドーロを始めましょう", 4000); }
+      else toast(`🍅 ${T.focusMin}分おつかれさま！休憩しましょう`, 4000);
     } else {
       T.mode = "focus"; T.state = "idle";
       toast("休憩おわり。次のポモドーロを始めましょう", 4000);
@@ -820,16 +823,58 @@ function timerStart() {
   if (!T.bookId) return toast("ブックを開いてから始めてください");
   T.state = "run"; T.startAt = Date.now(); T.endAt = Date.now() + modeLen(T.mode); saveT();
   renderTbar(); refreshTimerSheet?.();
+  scheduleNotify();
 }
-function timerPause() { T.remain = Math.max(0, T.endAt - Date.now()); T.state = "pause"; saveT(); renderTbar(); refreshTimerSheet?.(); }
-function timerResume() { T.endAt = Date.now() + T.remain; T.state = "run"; saveT(); renderTbar(); refreshTimerSheet?.(); }
+function timerPause() { T.remain = Math.max(0, T.endAt - Date.now()); T.state = "pause"; saveT(); renderTbar(); refreshTimerSheet?.(); cancelNotify(); }
+function timerResume() { T.endAt = Date.now() + T.remain; T.state = "run"; saveT(); renderTbar(); refreshTimerSheet?.(); scheduleNotify(); }
 async function timerStop() {
   if (T.mode === "focus") {
     const done = (modeLen("focus") - remainMs()) / 60000;
     if (done >= 1) { if (!confirm(`${Math.floor(done)}分を記録して終えますか？`)) return; await logSession(Math.floor(done)); }
   }
   T.state = "idle"; T.mode = "focus"; saveT(); renderTbar(); refreshTimerSheet?.();
+  cancelNotify();
   if (S.view === "book" || S.view === "chapter") render();
+}
+
+/* ---- 通知（画面を閉じていても、終わったらiPhoneに届く） ---- */
+const VAPID_PUBLIC = "BN_aO41_FHoafusq8YvoOLTkemdwn8VImt1dgYfJiH-0C6xnIgw24OlAJr08IU4B331TYofTQPvulxrFLMj25dU";
+const pushSupported = () => "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
+const pushOn = () => pushSupported() && Notification.permission === "granted";
+function b64uToU8(s) { const p = "=".repeat((4 - s.length % 4) % 4); const b = atob((s + p).replace(/-/g, "+").replace(/_/g, "/")); return Uint8Array.from(b, c => c.charCodeAt(0)); }
+async function enablePush() {
+  if (!pushSupported()) { toast("この画面では通知が使えません。ホーム画面に追加したアプリから開いてください", 5000); return false; }
+  const perm = await Notification.requestPermission();
+  if (perm !== "granted") { toast("通知が許可されませんでした。iPhoneの「設定」→「通知」から許可できます", 5000); return false; }
+  const reg = await navigator.serviceWorker.ready;
+  let sub = await reg.pushManager.getSubscription();
+  if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64uToU8(VAPID_PUBLIC) });
+  const j = sub.toJSON();
+  const { error } = await sb.from("sd_push_subs").upsert({ endpoint: j.endpoint, p256dh: j.keys.p256dh, auth: j.keys.auth });
+  if (error) { toast("通知の登録に失敗しました：" + error.message, 5000); return false; }
+  toast("通知をオンにしました");
+  if (T.state === "run") scheduleNotify();
+  return true;
+}
+const rid = () => (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random().toString(36).slice(2));
+async function cancelNotify() {
+  if (!user) return;
+  try { await sb.from("sd_timers").delete().eq("user_id", user.id); } catch {}
+}
+async function scheduleNotify() {
+  if (!user || !pushOn() || T.state !== "run") return;
+  await cancelNotify();
+  const rows = [];
+  if (T.mode === "focus") {
+    const brk = T.count % 4 === 3 ? T.longMin : T.breakMin;
+    rows.push({ timer_id: rid(), fire_at: new Date(T.endAt).toISOString(), title: "🍅 集中おわり", body: `${T.focusMin}分おつかれさま。${brk}分休憩しましょう` });
+    rows.push({ timer_id: rid(), fire_at: new Date(T.endAt + brk * 60000).toISOString(), title: "☕ 休憩おわり", body: "次のポモドーロを始めましょう" });
+  } else {
+    rows.push({ timer_id: rid(), fire_at: new Date(T.endAt).toISOString(), title: "☕ 休憩おわり", body: "次のポモドーロを始めましょう" });
+  }
+  const { error } = await sb.from("sd_timers").insert(rows);
+  if (error) { console.error(error); return; }
+  for (const r of rows) sb.functions.invoke("study-push", { body: { timer_id: r.timer_id } }).catch(e => console.error(e));
 }
 function renderTbar() {
   const el = $("tbar");
@@ -898,7 +943,7 @@ function openTimerSheet() {
       <div class="field"><label>集中</label><div class="seg" id="sF">${[15, 25, 30, 45, 50].map(m => `<button data-v="${m}" class="${T.focusMin === m ? "on" : ""}">${m}分</button>`).join("")}</div></div>
       <div class="field"><label>休憩</label><div class="seg" id="sB">${[3, 5, 10].map(m => `<button data-v="${m}" class="${T.breakMin === m ? "on" : ""}">${m}分</button>`).join("")}</div></div>
       <p class="small">4回ごとに${T.longMin}分の長めの休憩。集中が終わると勉強時間が自動でカレンダーに記録されます。iPhoneでは画面を閉じている間は音が鳴らず、アプリに戻ったときに記録されます。</p>
-      <div class="btns"><button class="plain" id="sManual">✎ 勉強時間を手で記録する</button></div>`;
+      <div class="btns">${pushOn() ? "" : `<button class="plain" id="sPush">🔔 終わったら通知する</button>`}<button class="plain" id="sManual">✎ 勉強時間を手で記録する</button></div>`;
     const q = id => root.querySelector("#" + id);
     q("sCh").onclick = () => { if (!b) return; pickChapter(b, id => { T.bookId = b.id; T.chapterId = id; saveT(); paint(); renderTbar(); }); };
     const seg = (id, key) => q(id).querySelectorAll("button").forEach(x => x.onclick = () => { if (T.state !== "idle") return toast("タイマーを止めてから変えてください"); T[key] = +x.dataset.v; saveT(); paint(); renderTbar(); });
@@ -908,6 +953,7 @@ function openTimerSheet() {
     q("sRes") && (q("sRes").onclick = timerResume);
     q("sStop") && (q("sStop").onclick = timerStop);
     q("sManual").onclick = () => { closeFn(); manualLog(ymd()); };
+    q("sPush") && (q("sPush").onclick = async () => { if (await enablePush()) paint(); });
     timerTick();
   };
   closeFn = sheet(`<div id="tsheet"></div>`, (el) => { root = el.querySelector("#tsheet"); });
@@ -1161,6 +1207,9 @@ VIEWS.settings = () => {
       <p class="small">声を増やすには、iPhoneの「設定」→「アクセシビリティ」→「読み上げコンテンツ」→「声」→「日本語」から、追加の声（高音質）をダウンロードできます。</p></div>` : ""}
     ${PREFS.tts === "ai" ? `<div class="field"><label>AIの声の種類</label><select class="inp" id="pAV">${AI_VOICES.map(([k, n]) => `<option value="${k}" ${PREFS.ai_voice === k ? "selected" : ""}>${n}</option>`).join("")}</select></div>` : ""}
     ${PREFS.tts !== "none" ? `<div class="btns"><button class="btn ghost" data-say="test">▶︎ 読み上げ</button></div>` : ""}
+    <h2>ポモドーロの通知</h2>
+    <p class="small" style="margin-top:0">集中や休憩が終わったら、画面を閉じていてもiPhoneに通知が届きます。ホーム画面に追加したアプリから開いたときに使えます。</p>
+    <div class="btns">${pushOn() ? `<button class="btn ghost" id="pushTest">🔔 テスト通知を送る</button>` : `<button class="btn" id="pushOn">🔔 通知をオンにする</button>`}</div>
     <h2>アカウント</h2>
     <div class="btns"><button class="btn ghost" id="logout">ログアウト</button></div>`;
   const seg = (id, f) => $(id).querySelectorAll("button").forEach(x => x.onclick = async () => { speechStop(); await savePrefs(f(x.dataset.v)); VIEWS.settings(); });
@@ -1170,6 +1219,12 @@ VIEWS.settings = () => {
   $("pAV") && ($("pAV").onchange = e => { speechStop(); savePrefs({ ai_voice: e.target.value }); });
   bindSay(() => "こんにちは。今日は、平均と分散について学びましょう。データのばらつきを、ひとつの数字で表す方法です。");
   $("logout").onclick = async () => { if (confirm("ログアウトしますか？")) await sb.auth.signOut(); };
+  $("pushOn") && ($("pushOn").onclick = async () => { if (await enablePush()) VIEWS.settings(); });
+  $("pushTest") && ($("pushTest").onclick = async () => {
+    await enablePush();
+    const { data, error } = await sb.functions.invoke("study-push", { body: { test: true } });
+    toast(error ? "送れませんでした" : data?.sent ? "テスト通知を送りました" : "通知先が見つかりません。もう一度オンにしてください", 4000);
+  });
 };
 
 /* ================= PDFの取り込み ================= */
