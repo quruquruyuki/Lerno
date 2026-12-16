@@ -13,7 +13,7 @@ const WD = ["日", "月", "火", "水", "木", "金", "土"];
 
 let user = null;
 let S = { view: "auth", bookId: null, chapterId: null, explainId: null, tab: "plan", calMonth: null, calDay: null, calBook: "" };
-let books = [], chapters = [], sessions = [], qs = [], explains = [];
+let books = [], chapters = [], sessions = [], qs = [], explains = [], dailies = [];
 let quizRun = null;      // { list, i, picked, results }
 let tocDraft = null;     // { pics, rows }
 let exDraft = null;      // { pics, chapterId, q }
@@ -89,16 +89,17 @@ async function callFn(body) {
 /* ================= data ================= */
 async function loadAll() {
   const since = addDays(ymd(), -400);
-  const [b, c, s, q, e] = await Promise.all([
+  const [b, c, s, q, e, dl] = await Promise.all([
     sb.from("sd_books").select("*").order("created_at"),
     sb.from("sd_chapters").select("*").order("ord"),
     sb.from("sd_sessions").select("*").gte("day", since).order("created_at"),
     sb.from("sd_questions").select("id,book_id,chapter_id,due,reps,correct,wrong,last_result"),
     sb.from("sd_explains").select("id,book_id,chapter_id,title,created_at,updated_at").order("updated_at", { ascending: false }),
+    sb.from("sd_daily").select("book_id,day,notion_url").gte("day", since),
   ]);
   const err = b.error || c.error || s.error || q.error || e.error;
   if (err) { toast("読み込めませんでした：" + err.message, 4000); return; }
-  books = b.data; chapters = c.data; sessions = s.data; qs = q.data; explains = e.data;
+  books = b.data; chapters = c.data; sessions = s.data; qs = q.data; explains = e.data; dailies = dl.data || [];
 }
 const bookOf = id => books.find(b => b.id === id);
 const chOf = id => chapters.find(c => c.id === id);
@@ -646,7 +647,10 @@ VIEWS.quiz = () => {
     const local = qs.find(z => z.id === q.id); if (local) Object.assign(local, { due: patch.due, reps: patch.reps, correct: patch.correct, wrong: patch.wrong, last_result: ok });
     VIEWS.quiz();
     if (navigator.vibrate) navigator.vibrate(ok ? 30 : [40, 60, 40]);
-    const { error } = await sb.from("sd_questions").update(patch).eq("id", q.id);
+    const [{ error }] = await Promise.all([
+      sb.from("sd_questions").update(patch).eq("id", q.id),
+      sb.from("sd_attempts").insert({ book_id: q.book_id, question_id: q.id, ok, picked: R.picked, day: ymd() }),
+    ]);
     if (error) toast("記録できませんでした");
   });
   $("qNext") && ($("qNext").onclick = () => { R.i++; R.picked = null; VIEWS.quiz(); window.scrollTo(0, 0); });
@@ -911,7 +915,20 @@ VIEWS.calendar = () => {
     <div class="cal">${WD.map(w => `<div class="w">${w}</div>`).join("")}${cells}</div>
     <h2>${md_(S.calDay)}</h2>
     <div class="db">${daySessions.map(s => { const b = bookOf(s.book_id), c = chOf(s.chapter_id); return `<div class="r"><span class="dot" style="background:var(--${colorOf(b)})"></span><span class="t">${esc(b?.title || "")}<div class="s">${c ? esc(c.title) : ""}${s.kind === "pomodoro" ? "　🍅" : "　✎"}</div></span><span class="e">${hm(s.minutes)}<button class="plain" data-del="${s.id}">✕</button></span></div>`; }).join("") || `<div class="empty">この日の記録はありません。</div>`}</div>
-    <button class="addrow" id="add">＋ この日に記録を追加</button>`;
+    <button class="addrow" id="add">＋ この日に記録を追加</button>
+    <h3>Notionのまとめ</h3>
+    <div class="db">${dailies.filter(d => d.day === S.calDay && (!S.calBook || d.book_id === S.calBook)).map(d => { const b = bookOf(d.book_id); return `<a class="r" href="${esc(d.notion_url)}" target="_blank" rel="noopener" style="color:inherit;text-decoration:none"><span>📝</span><span class="t">${esc(md_(d.day))} ${esc(b?.title || "")}<div class="s">Notionで開く</div></span><span class="e">›</span></a>`; }).join("") || `<div class="empty" style="padding:10px 4px">${S.calDay < today ? "この日のまとめはありません。" : "毎日0時すぎに、前の日の勉強が自動でNotionの「勉強ノート」にまとめられます。"}</div>`}</div>
+    <div class="btns"><button class="btn ghost" id="toNotion">📝 ${S.calDay === today ? "今日" : md_(S.calDay)}のまとめを今すぐNotionに送る</button></div>`;
+  $("toNotion").onclick = async () => {
+    overlay(true, "Notionにまとめています…", "30秒〜1分ほどかかります");
+    try {
+      const r = await callFn({ action: "daily", day: S.calDay });
+      const { data } = await sb.from("sd_daily").select("book_id,day,notion_url").gte("day", addDays(ymd(), -400));
+      dailies = data || dailies;
+      toast(r.saved.length ? `${r.saved.length}冊分をNotionに保存しました` : "この日は勉強の記録がありません", 3500);
+      VIEWS.calendar();
+    } catch (e) { toast(e.message, 5000); } finally { overlay(false); }
+  };
   $("prev").onclick = () => { const d = new Date(y, m - 2, 1); S.calMonth = ymd(d).slice(0, 7); VIEWS.calendar(); };
   $("next").onclick = () => { const d = new Date(y, m, 1); S.calMonth = ymd(d).slice(0, 7); VIEWS.calendar(); };
   app.querySelectorAll("[data-d]").forEach(x => x.onclick = () => { S.calDay = x.dataset.d; VIEWS.calendar(); });
@@ -964,5 +981,5 @@ sb.auth.onAuthStateChange(async (_ev, session) => {
   if (u?.id === user?.id && S.view !== "auth") return;
   user = u;
   if (user) { overlay(true, "読み込み中…"); await loadAll(); overlay(false); go(T.state !== "idle" ? "timer" : "shelf"); }
-  else { books = chapters = sessions = qs = explains = []; go("auth"); }
+  else { books = chapters = sessions = qs = explains = dailies = []; go("auth"); }
 });
