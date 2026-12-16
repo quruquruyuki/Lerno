@@ -148,7 +148,7 @@ function go(view, extra = {}) {
 }
 function render() {
   $("tabbar").classList.toggle("hidden", S.view === "auth" || S.view === "quiz");
-  const tab = S.view === "calendar" ? "calendar" : "shelf";
+  const tab = ["calendar", "settings"].includes(S.view) ? S.view : "shelf";
   $("tabbar").querySelectorAll("button").forEach(b => b.classList.toggle("on", b.dataset.go === tab));
   const f = VIEWS[S.view] || VIEWS.shelf;
   f();
@@ -187,7 +187,7 @@ VIEWS.shelf = () => {
     for (const c of chaptersOf(b.id)) if (c.status !== "done" && p.starts[c.id] && p.starts[c.id] <= today) todo.push({ b, c });
   }
   app.innerHTML = `
-    <div class="crumb" style="justify-content:flex-end"><button class="plain" id="gear">⚙️ 設定</button></div>
+    <div class="crumb"></div>
     <div class="pgicon">📚</div>
     <h1>教科書</h1>
     <p class="desc">資格ごとにブックを分けて、計画・授業・確認問題・記録をまとめます。勉強はブックを開いて、その中で。</p>
@@ -216,7 +216,6 @@ VIEWS.shelf = () => {
     </div>
     ${books.some(b => b.archived) ? `<h3 class="small" style="margin-top:28px">しまったブック</h3><div class="db">${books.filter(b => b.archived).map(b => `<button class="r" data-book="${b.id}"><span>${esc(b.icon)}</span><span class="t">${esc(b.title)}</span></button>`).join("")}</div>` : ""}
   `;
-  $("gear").onclick = () => go("settings");
   $("addBook").onclick = () => go("newBook");
   app.querySelectorAll("[data-book]").forEach(b => b.onclick = () => go("book", { bookId: b.dataset.book, tab: "plan" }));
   app.querySelectorAll("[data-ch]").forEach(b => b.onclick = () => { const c = chOf(b.dataset.ch); go("chapter", { bookId: c.book_id, chapterId: c.id }); });
@@ -1151,9 +1150,8 @@ function bindSay(getText) {
 
 /* ================= 設定 ================= */
 VIEWS.settings = () => {
-  const items = [["📚 教科書", () => go("shelf")]];
   const vs = jaVoices();
-  app.innerHTML = `${crumb(items)}<div class="pgicon">⚙️</div><h1>設定</h1>
+  app.innerHTML = `<div class="crumb"></div><div class="pgicon">⚙️</div><h1>設定</h1>
     <h2>授業の読み上げ</h2>
     <div class="field"><label>読み上げ方法</label><div class="seg" id="pT">
       ${[["device", "📱 iPhoneの声（無料）"], ["ai", "🤖 AIの声"], ["none", "🔇 読み上げない"]].map(([k, n]) => `<button data-v="${k}" class="${PREFS.tts === k ? "on" : ""}">${n}</button>`).join("")}</div></div>
@@ -1165,7 +1163,6 @@ VIEWS.settings = () => {
     ${PREFS.tts !== "none" ? `<div class="btns"><button class="btn ghost" data-say="test">▶︎ 読み上げ</button></div>` : ""}
     <h2>アカウント</h2>
     <div class="btns"><button class="btn ghost" id="logout">ログアウト</button></div>`;
-  bindCrumb(items);
   const seg = (id, f) => $(id).querySelectorAll("button").forEach(x => x.onclick = async () => { speechStop(); await savePrefs(f(x.dataset.v)); VIEWS.settings(); });
   seg("pT", v => ({ tts: v }));
   seg("pR", v => ({ rate: Number(v) }));
