@@ -148,10 +148,11 @@ function go(view, extra = {}) {
 }
 function render() {
   $("tabbar").classList.toggle("hidden", S.view === "auth" || S.view === "quiz");
-  const tab = ["timer", "calendar"].includes(S.view) ? S.view : "shelf";
+  const tab = S.view === "calendar" ? "calendar" : "shelf";
   $("tabbar").querySelectorAll("button").forEach(b => b.classList.toggle("on", b.dataset.go === tab));
   const f = VIEWS[S.view] || VIEWS.shelf;
   f();
+  renderTbar();
 }
 $("tabbar").querySelectorAll("button").forEach(b => b.onclick = () => go(b.dataset.go));
 
@@ -188,8 +189,8 @@ VIEWS.shelf = () => {
   app.innerHTML = `
     <div class="crumb" style="justify-content:flex-end"><button class="plain" id="gear">⚙️ 設定</button></div>
     <div class="pgicon">📚</div>
-    <h1>本棚</h1>
-    <p class="desc">資格ごとにブックを分けて、計画・記録・確認問題をまとめます。</p>
+    <h1>教科書</h1>
+    <p class="desc">資格ごとにブックを分けて、計画・授業・確認問題・記録をまとめます。勉強はブックを開いて、その中で。</p>
     <div class="callout"><span class="ci">☀️</span><div>
       <b>今日</b>　勉強 ${hm(tmin)}　・　復習 ${due}問　・　連続 ${streak()}日
     </div></div>
@@ -248,7 +249,7 @@ function readForm() {
   };
 }
 VIEWS.newBook = () => {
-  const items = [["📚 本棚", () => go("shelf")]];
+  const items = [["📚 教科書", () => go("shelf")]];
   app.innerHTML = `${crumb(items)}<div class="pgicon">✨</div><h1>新しいブック</h1>
     <p class="desc">試験や教材ごとに1冊。あとから変えられます。</p>
     ${bookForm()}
@@ -273,7 +274,7 @@ VIEWS.book = () => {
   const pct = chs.length ? Math.round(done / chs.length * 100) : 0;
   const total = sessions.filter(s => s.book_id === b.id).reduce((n, s) => n + s.minutes, 0);
   const p = plan(b);
-  const items = [["📚 本棚", () => go("shelf")], [`${b.icon} ${b.title}`, () => {}]];
+  const items = [["📚 教科書", () => go("shelf")], [`${b.icon} ${b.title}`, () => {}]];
   const today = ymd();
   let paceBox = "";
   if (chs.length && p.finish) {
@@ -427,7 +428,7 @@ VIEWS.toc = () => {
   const b = bookOf(S.bookId);
   const d = tocDraft;
   if (!b || !d) return go("book");
-  const items = [["📚 本棚", () => go("shelf")], [`${b.icon} ${b.title}`, () => go("book", { tab: "plan" })]];
+  const items = [["📚 教科書", () => go("shelf")], [`${b.icon} ${b.title}`, () => go("book", { tab: "plan" })]];
   app.innerHTML = `${crumb(items)}<div class="pgicon">📷</div><h1>目次の読み取り</h1>
     <div class="pics">${d.pics.map((p, i) => `<div class="pic"><img src="${p.url}"><button class="x" data-i="${i}">×</button></div>`).join("")}</div>
     <div class="btns"><button class="btn ghost" id="more">＋ ページを足す</button>${d.rows ? "" : `<button class="btn" id="run" ${d.pics.length ? "" : "disabled"}>読み取る</button>`}</div>
@@ -540,7 +541,7 @@ VIEWS.chapter = () => {
   if (!c) return go("book");
   const b = bookOf(c.book_id);
   S.bookId = b.id;
-  const items = [["📚 本棚", () => go("shelf")], [`${b.icon} ${b.title}`, () => go("book", { tab: "plan" })]];
+  const items = [["📚 教科書", () => go("shelf")], [`${b.icon} ${b.title}`, () => go("book", { tab: "plan" })]];
   const q = qs.filter(x => x.chapter_id === c.id);
   const cc = q.reduce((n, x) => n + x.correct, 0), ww = q.reduce((n, x) => n + x.wrong, 0);
   const mins = sessions.filter(s => s.chapter_id === c.id).reduce((n, s) => n + s.minutes, 0);
@@ -561,7 +562,7 @@ VIEWS.chapter = () => {
     <h2>勉強する</h2>
     <div class="menu">
       ${c.page_from ? `<button id="aLesson"><span class="i">🎓</span>授業を受ける<span class="small" style="margin-left:auto">PDF ${c.page_from}〜${c.page_to}ページ</span></button>` : ""}
-      <button id="aTimer"><span class="i">⏱️</span>この章でポモドーロを始める</button>
+      <button id="aTimer"><span class="i">⏱️</span>この章でポモドーロを始める<span class="small" style="margin-left:auto">${T.focusMin}分</span></button>
       <button id="aQuiz"><span class="i">✏️</span>${q.length ? `確認問題を解く（${q.length}問）` : "確認問題を作って解く（5問）"}</button>
       ${q.length ? `<button id="aMore"><span class="i">➕</span>確認問題をあと5問作る</button>` : ""}
       <button id="aAsk"><span class="i">📷</span>わからない所を写真で質問</button>
@@ -570,7 +571,7 @@ VIEWS.chapter = () => {
     ${exs.length ? `<h2>この章の質問</h2><div class="db">${exs.map(e => `<button class="r" data-ex="${e.id}"><span>💬</span><span class="t">${esc(e.title)}</span></button>`).join("")}</div>` : ""}`;
   bindCrumb(items);
   $("st").querySelectorAll("button").forEach(x => x.onclick = async () => { await setStatus(c, x.dataset.v); VIEWS.chapter(); if (x.dataset.v === "done") toast("お疲れさまでした！🎉"); });
-  $("aTimer").onclick = () => { timerSet({ bookId: b.id, chapterId: c.id }); go("timer"); };
+  $("aTimer").onclick = () => { if (T.state !== "idle") return toast("タイマーが動いています（下のバーから操作できます）"); T.bookId = b.id; T.chapterId = c.id; saveT(); timerStart(); };
   $("aQuiz").onclick = async () => { if (!q.length) await makeQuiz(c, 5); if (qs.some(x => x.chapter_id === c.id)) startQuiz({ chapterId: c.id }); };
   $("aMore") && ($("aMore").onclick = async () => { await makeQuiz(c, 5); VIEWS.chapter(); });
   $("aAsk").onclick = () => newExplain(b.id, c.id);
@@ -682,7 +683,7 @@ function newExplain(bookId, chapterId) {
 VIEWS.newExplain = () => {
   const d = exDraft, b = bookOf(d?.bookId);
   if (!b) return go("shelf");
-  const items = [["📚 本棚", () => go("shelf")], [`${b.icon} ${b.title}`, () => go("book", { tab: "ask" })]];
+  const items = [["📚 教科書", () => go("shelf")], [`${b.icon} ${b.title}`, () => go("book", { tab: "ask" })]];
   const chs = chaptersOf(b.id);
   app.innerHTML = `${crumb(items)}<div class="pgicon">📷</div><h1>写真で質問</h1>
     <p class="desc">わからないページ・問題を撮って、どこがわからないかを書いてください。</p>
@@ -718,7 +719,7 @@ VIEWS.explain = () => {
   const e = S._ex;
   if (!e) return go("shelf");
   const b = bookOf(e.book_id);
-  const items = [["📚 本棚", () => go("shelf")], [`${b?.icon || ""} ${b?.title || ""}`, () => go("book", { tab: "ask" })]];
+  const items = [["📚 教科書", () => go("shelf")], [`${b?.icon || ""} ${b?.title || ""}`, () => go("book", { tab: "ask" })]];
   app.innerHTML = `${crumb(items)}<div class="pgicon">💬</div><h1>${esc(e.title || "質問")}</h1>
     ${e.chapter_id && chOf(e.chapter_id) ? `<div class="props"><div class="prop"><span class="k">📄 章</span><span class="v">${esc(chOf(e.chapter_id).title)}</span></div></div>` : ""}
     <div class="msgs">${(e.chat || []).map(m => m.role === "user"
@@ -788,17 +789,14 @@ async function timerTick() {
       toast("休憩おわり。次のポモドーロを始めましょう", 4000);
     }
     saveT();
-    if (S.view === "timer") VIEWS.timer();
+    renderTbar(); refreshTimerSheet?.();
   }
   const r = remainMs();
   const mm = String(Math.floor(r / 60000)).padStart(2, "0"), ss = String(Math.floor(r / 1000) % 60).padStart(2, "0");
-  $("tbTimer").textContent = T.state === "idle" ? "タイマー" : `${T.mode === "focus" ? "🍅" : "☕"}${mm}:${ss}`;
-  if (S.view === "timer") {
-    const el = $("tmText"); if (el) el.textContent = `${mm}:${ss}`;
-    const arc = $("tmArc"); if (arc) arc.style.strokeDashoffset = String(691 * (1 - r / modeLen(T.mode)));
-    if (T.state === "run") document.title = `${mm}:${ss} ${T.mode === "focus" ? "集中" : "休憩"}`;
-  }
-  if (T.state !== "run") document.title = "勉強ノート";
+  const t1 = $("tbTime"); if (t1) t1.textContent = `${mm}:${ss}`;
+  const t2 = $("tmText"); if (t2) t2.textContent = `${mm}:${ss}`;
+  const arc = $("tmArc"); if (arc) arc.style.strokeDashoffset = String(691 * (1 - r / modeLen(T.mode)));
+  document.title = T.state === "run" ? `${mm}:${ss} ${T.mode === "focus" ? "集中" : "休憩"}` : "勉強ノート";
 }
 setInterval(timerTick, 500);
 let lastLoad = Date.now();
@@ -809,58 +807,118 @@ document.addEventListener("visibilitychange", async () => {
 });
 document.addEventListener("visibilitychange", () => { if (!document.hidden) timerTick(); });
 
-VIEWS.timer = () => {
-  const active = books.filter(b => !b.archived);
-  if (!T.bookId && active.length) T.bookId = active[0].id;
-  const b = bookOf(T.bookId);
-  const chs = b ? chaptersOf(b.id) : [];
-  const c = chOf(T.chapterId);
-  const color = { focus: "var(--red)", break: "var(--green)", long: "var(--blue)" }[T.mode];
-  const label = { focus: "集中", break: "休憩", long: "長めの休憩" }[T.mode];
-  const today = ymd();
-  const todayPomos = sessions.filter(s => s.day === today && s.kind === "pomodoro").length;
-  app.innerHTML = `<div class="pgicon">⏱️</div><h1>ポモドーロ</h1>
-    <div class="props">
-      <div class="prop"><span class="k">📘 ブック</span><button class="v" id="pBook">${b ? `${esc(b.icon)} ${esc(b.title)}` : `<span class="empty-v">ブックを作ってください</span>`}</button></div>
-      <div class="prop"><span class="k">📄 章</span><button class="v" id="pCh">${c && c.book_id === T.bookId ? esc(c.title) : `<span class="empty-v">指定しない</span>`}</button></div>
-    </div>
-    <div class="timer-wrap">
-      <div class="ring">
-        <svg width="240" height="240" viewBox="0 0 240 240"><circle cx="120" cy="120" r="110" fill="none" stroke="var(--line)" stroke-width="6"/>
-          <circle id="tmArc" cx="120" cy="120" r="110" fill="none" stroke="${color}" stroke-width="6" stroke-linecap="round" stroke-dasharray="691" stroke-dashoffset="0"/></svg>
-        <div class="tm"><span>${label}</span><b id="tmText">--:--</b><span>${T.focusMin}分 ／ 休憩${T.breakMin}分</span></div>
-      </div>
-      <div class="pomos">${todayPomos ? "🍅".repeat(Math.min(todayPomos, 12)) : `<span class="small" style="letter-spacing:0">今日のポモドーロはまだありません</span>`}</div>
-      <div class="btns" style="max-width:360px;margin:14px auto">
-        ${T.state === "idle" ? `<button class="btn dark full" id="tStart" ${b ? "" : "disabled"}>▶︎ ${T.mode === "focus" ? "集中をはじめる" : "休憩をはじめる"}</button>` : ""}
-        ${T.state === "run" ? `<button class="btn ghost" id="tPause">⏸ 一時停止</button>` : ""}
-        ${T.state === "pause" ? `<button class="btn dark" id="tResume">▶︎ 再開</button>` : ""}
-        ${T.state !== "idle" ? `<button class="btn ghost" id="tStop">${T.mode === "focus" ? "■ ここで終える" : "⏭ 休憩をとばす"}</button>` : ""}
-      </div>
-    </div>
-    <h3>設定</h3>
-    <div class="field"><label>集中</label><div class="seg" id="sF">${[15, 25, 30, 45, 50].map(m => `<button data-v="${m}" class="${T.focusMin === m ? "on" : ""}">${m}分</button>`).join("")}</div></div>
-    <div class="field"><label>休憩</label><div class="seg" id="sB">${[3, 5, 10].map(m => `<button data-v="${m}" class="${T.breakMin === m ? "on" : ""}">${m}分</button>`).join("")}</div></div>
-    <p class="small">4回ごとに${T.longMin}分の長めの休憩になります。集中が終わると勉強時間が自動でカレンダーに記録されます。<br>※ iPhoneでは画面を閉じている間は音が鳴りません。アプリに戻ったときに記録されます。</p>
-    <div class="btns"><button class="plain" id="manual">✎ 勉強時間を手で記録する</button></div>`;
-  $("pBook").onclick = () => { if (T.state !== "idle") return toast("タイマーを止めてから変えてください"); pickBook(id => { T.bookId = id; T.chapterId = null; saveT(); VIEWS.timer(); }); };
-  $("pCh").onclick = () => { if (!b) return; pickChapter(b, id => { T.chapterId = id; saveT(); VIEWS.timer(); }); };
-  const seg = (id, key) => $(id).querySelectorAll("button").forEach(x => x.onclick = () => { if (T.state !== "idle") return toast("タイマーを止めてから変えてください"); T[key] = +x.dataset.v; saveT(); VIEWS.timer(); });
-  seg("sF", "focusMin"); seg("sB", "breakMin");
-  $("tStart") && ($("tStart").onclick = () => { beepUnlock(); T.state = "run"; T.startAt = Date.now(); T.endAt = Date.now() + modeLen(T.mode); saveT(); VIEWS.timer(); });
-  $("tPause") && ($("tPause").onclick = () => { T.remain = Math.max(0, T.endAt - Date.now()); T.state = "pause"; saveT(); VIEWS.timer(); });
-  $("tResume") && ($("tResume").onclick = () => { T.endAt = Date.now() + T.remain; T.state = "run"; saveT(); VIEWS.timer(); });
-  $("tStop") && ($("tStop").onclick = async () => {
-    if (T.mode === "focus") {
-      const done = (modeLen("focus") - remainMs()) / 60000;
-      if (done >= 1 && confirm(`${Math.floor(done)}分を記録して終えますか？`)) await logSession(Math.floor(done));
-      else if (done >= 1) return;
-    }
-    T.state = "idle"; T.mode = "focus"; saveT(); VIEWS.timer();
-  });
-  $("manual").onclick = () => manualLog(ymd());
+/* タイマーは教科書（ブック）の中で使う：画面の下に小さなバーとして常に出す */
+const BOOK_VIEWS = ["book", "chapter", "lesson", "quiz", "explain", "newExplain", "pdf", "toc"];
+let refreshTimerSheet = null;
+function ctxChapter() { return ["chapter", "lesson"].includes(S.view) ? S.chapterId : null; }
+function timerStart() {
+  beepUnlock();
+  if (BOOK_VIEWS.includes(S.view) && S.bookId) {
+    if (T.bookId !== S.bookId) T.chapterId = null;
+    T.bookId = S.bookId;
+    if (ctxChapter()) T.chapterId = ctxChapter();
+  }
+  if (!T.bookId) return toast("ブックを開いてから始めてください");
+  T.state = "run"; T.startAt = Date.now(); T.endAt = Date.now() + modeLen(T.mode); saveT();
+  renderTbar(); refreshTimerSheet?.();
+}
+function timerPause() { T.remain = Math.max(0, T.endAt - Date.now()); T.state = "pause"; saveT(); renderTbar(); refreshTimerSheet?.(); }
+function timerResume() { T.endAt = Date.now() + T.remain; T.state = "run"; saveT(); renderTbar(); refreshTimerSheet?.(); }
+async function timerStop() {
+  if (T.mode === "focus") {
+    const done = (modeLen("focus") - remainMs()) / 60000;
+    if (done >= 1) { if (!confirm(`${Math.floor(done)}分を記録して終えますか？`)) return; await logSession(Math.floor(done)); }
+  }
+  T.state = "idle"; T.mode = "focus"; saveT(); renderTbar(); refreshTimerSheet?.();
+  if (S.view === "book" || S.view === "chapter") render();
+}
+function renderTbar() {
+  const el = $("tbar");
+  const inBook = BOOK_VIEWS.includes(S.view) && S.bookId && user;
+  const show = user && S.view !== "auth" && (inBook || T.state !== "idle");
+  el.classList.toggle("hidden", !show);
+  document.body.classList.toggle("withbar", !!show);
+  el.classList.toggle("low", S.view === "quiz");
+  if (!show) { el.innerHTML = ""; return; }
+  const running = T.state !== "idle";
+  const brk = T.mode !== "focus";
+  el.classList.toggle("run", running && !brk);
+  el.classList.toggle("brk", running && brk);
+  const b = bookOf(running ? T.bookId : S.bookId);
+  const chId = running ? T.chapterId : (ctxChapter() || (T.bookId === S.bookId ? T.chapterId : null));
+  const c = chOf(chId);
+  const label = running
+    ? `${brk ? (T.mode === "long" ? "長めの休憩" : "休憩") : "集中"}${T.state === "pause" ? "（一時停止）" : ""}・${c ? c.title : (b?.title || "")}`
+    : `${T.focusMin}分 集中${c ? "・" + c.title : ""}`;
+  el.innerHTML = `<div class="in">
+    <button class="info" id="tbOpen"><span>${running ? (brk ? "☕" : "🍅") : "⏱️"}</span>${running ? `<span class="time" id="tbTime">--:--</span>` : ""}<span class="lab">${esc(label)}</span></button>
+    ${T.state === "idle" ? `<button class="tb main" id="tbGo">▶︎ はじめる</button>` : ""}
+    ${T.state === "run" && !brk ? `<button class="tb" id="tbPause">⏸</button>` : ""}
+    ${T.state === "pause" ? `<button class="tb main" id="tbRes">▶︎</button>` : ""}
+    ${running ? `<button class="tb" id="tbStop">${brk ? "⏭" : "■"}</button>` : ""}
+  </div>`;
+  $("tbOpen").onclick = openTimerSheet;
+  $("tbGo") && ($("tbGo").onclick = timerStart);
+  $("tbPause") && ($("tbPause").onclick = timerPause);
+  $("tbRes") && ($("tbRes").onclick = timerResume);
+  $("tbStop") && ($("tbStop").onclick = timerStop);
   timerTick();
-};
+}
+function openTimerSheet() {
+  let closeFn = null, root = null;
+  const paint = () => {
+    if (!root) return;
+    const running = T.state !== "idle";
+    const bid = running ? T.bookId : (BOOK_VIEWS.includes(S.view) && S.bookId ? S.bookId : T.bookId);
+    const b = bookOf(bid);
+    const chId = running ? T.chapterId : (ctxChapter() || (T.bookId === bid ? T.chapterId : null));
+    const c = chOf(chId);
+    const color = { focus: "var(--red)", break: "var(--green)", long: "var(--blue)" }[T.mode];
+    const label = { focus: "集中", break: "休憩", long: "長めの休憩" }[T.mode];
+    const today = ymd();
+    const pomos = sessions.filter(s => s.day === today && s.kind === "pomodoro" && (!b || s.book_id === b.id)).length;
+    root.innerHTML = `<h3>⏱️ ポモドーロ</h3>
+      <div class="props">
+        <div class="prop"><span class="k">📘 ブック</span><span class="v">${b ? `${esc(b.icon)} ${esc(b.title)}` : "—"}</span></div>
+        <div class="prop"><span class="k">📄 章</span><button class="v" id="sCh">${c ? esc(c.title) : `<span class="empty-v">指定しない（タップで選ぶ）</span>`}</button></div>
+      </div>
+      <div class="timer-wrap" style="padding:0">
+        <div class="ring" style="width:200px;height:200px;margin:8px auto">
+          <svg width="200" height="200" viewBox="0 0 240 240"><circle cx="120" cy="120" r="110" fill="none" stroke="var(--line)" stroke-width="6"/>
+            <circle id="tmArc" cx="120" cy="120" r="110" fill="none" stroke="${color}" stroke-width="6" stroke-linecap="round" stroke-dasharray="691" stroke-dashoffset="0"/></svg>
+          <div class="tm"><span>${label}</span><b id="tmText" style="font-size:44px">--:--</b><span>${T.focusMin}分 ／ 休憩${T.breakMin}分</span></div>
+        </div>
+        <div class="pomos">${pomos ? "🍅".repeat(Math.min(pomos, 12)) : `<span class="small" style="letter-spacing:0">今日のポモドーロはまだありません</span>`}</div>
+        <div class="btns">
+          ${T.state === "idle" ? `<button class="btn dark full" id="sGo">▶︎ ${T.mode === "focus" ? "集中をはじめる" : "休憩をはじめる"}</button>` : ""}
+          ${T.state === "run" ? `<button class="btn ghost" id="sPause">⏸ 一時停止</button>` : ""}
+          ${T.state === "pause" ? `<button class="btn dark" id="sRes">▶︎ 再開</button>` : ""}
+          ${running ? `<button class="btn ghost" id="sStop">${T.mode === "focus" ? "■ ここで終える" : "⏭ 休憩をとばす"}</button>` : ""}
+        </div>
+      </div>
+      <div class="field"><label>集中</label><div class="seg" id="sF">${[15, 25, 30, 45, 50].map(m => `<button data-v="${m}" class="${T.focusMin === m ? "on" : ""}">${m}分</button>`).join("")}</div></div>
+      <div class="field"><label>休憩</label><div class="seg" id="sB">${[3, 5, 10].map(m => `<button data-v="${m}" class="${T.breakMin === m ? "on" : ""}">${m}分</button>`).join("")}</div></div>
+      <p class="small">4回ごとに${T.longMin}分の長めの休憩。集中が終わると勉強時間が自動でカレンダーに記録されます。iPhoneでは画面を閉じている間は音が鳴らず、アプリに戻ったときに記録されます。</p>
+      <div class="btns"><button class="plain" id="sManual">✎ 勉強時間を手で記録する</button></div>`;
+    const q = id => root.querySelector("#" + id);
+    q("sCh").onclick = () => { if (!b) return; pickChapter(b, id => { T.bookId = b.id; T.chapterId = id; saveT(); paint(); renderTbar(); }); };
+    const seg = (id, key) => q(id).querySelectorAll("button").forEach(x => x.onclick = () => { if (T.state !== "idle") return toast("タイマーを止めてから変えてください"); T[key] = +x.dataset.v; saveT(); paint(); renderTbar(); });
+    seg("sF", "focusMin"); seg("sB", "breakMin");
+    q("sGo") && (q("sGo").onclick = () => { if (b && !running) { T.bookId = b.id; } timerStart(); });
+    q("sPause") && (q("sPause").onclick = timerPause);
+    q("sRes") && (q("sRes").onclick = timerResume);
+    q("sStop") && (q("sStop").onclick = timerStop);
+    q("sManual").onclick = () => { closeFn(); manualLog(ymd()); };
+    timerTick();
+  };
+  closeFn = sheet(`<div id="tsheet"></div>`, (el) => { root = el.querySelector("#tsheet"); });
+  const bg = root.closest(".sheet-bg");
+  refreshTimerSheet = paint;
+  const origRemove = bg.remove.bind(bg);
+  bg.remove = () => { refreshTimerSheet = null; origRemove(); };
+  paint();
+}
+VIEWS.timer = () => go(T.bookId && bookOf(T.bookId) ? "book" : "shelf", { bookId: T.bookId, tab: "plan" });
 function beepUnlock() { try { audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)(); audioCtx.resume(); } catch {} }
 function pickBook(cb) {
   sheet(`<h3>ブックを選ぶ</h3><div class="menu">${books.filter(b => !b.archived).map(b => `<button data-id="${b.id}"><span class="i">${esc(b.icon)}</span>${esc(b.title)}</button>`).join("")}</div>`, (el, close) => {
@@ -993,7 +1051,7 @@ sb.auth.onAuthStateChange(async (_ev, session) => {
   const u = session?.user || null;
   if (u?.id === user?.id && S.view !== "auth") return;
   user = u;
-  if (user) { overlay(true, "読み込み中…"); await loadAll(); await loadPrefs(); overlay(false); go(T.state !== "idle" ? "timer" : "shelf"); }
+  if (user) { overlay(true, "読み込み中…"); await loadAll(); await loadPrefs(); overlay(false); T.state !== "idle" && bookOf(T.bookId) ? go("book", { bookId: T.bookId, tab: "plan" }) : go("shelf"); }
   else { books = chapters = sessions = qs = explains = dailies = []; go("auth"); }
 });
 
@@ -1093,7 +1151,7 @@ function bindSay(getText) {
 
 /* ================= 設定 ================= */
 VIEWS.settings = () => {
-  const items = [["📚 本棚", () => go("shelf")]];
+  const items = [["📚 教科書", () => go("shelf")]];
   const vs = jaVoices();
   app.innerHTML = `${crumb(items)}<div class="pgicon">⚙️</div><h1>設定</h1>
     <h2>授業の読み上げ</h2>
@@ -1139,7 +1197,7 @@ async function pageDoneSet(bookId) {
 VIEWS.pdf = async () => {
   const b = bookOf(S.bookId);
   if (!b) return go("shelf");
-  const items = [["📚 本棚", () => go("shelf")], [`${b.icon} ${b.title}`, () => go("book", { tab: "plan" })]];
+  const items = [["📚 教科書", () => go("shelf")], [`${b.icon} ${b.title}`, () => go("book", { tab: "plan" })]];
   const job = pdfJob && pdfJob.bookId === b.id ? pdfJob : null;
   const pj = photoJob && photoJob.bookId === b.id ? photoJob : null;
   const done = await pageDoneSet(b.id);
@@ -1342,7 +1400,7 @@ async function saveLessonProgress() {
 VIEWS.lesson = () => {
   if (!LS) return go("shelf");
   const c = chOf(LS.chapter_id), b = bookOf(LS.book_id);
-  const items = [["📚 本棚", () => go("shelf")], [`${b?.icon || ""} ${b?.title || ""}`, () => go("book", { tab: "plan" })], [c?.title || "章", () => go("chapter", { chapterId: LS.chapter_id })]];
+  const items = [["📚 教科書", () => go("shelf")], [`${b?.icon || ""} ${b?.title || ""}`, () => go("book", { tab: "plan" })], [c?.title || "章", () => go("chapter", { chapterId: LS.chapter_id })]];
   const n = LS.units.length;
   if (LS.view >= n) {
     app.innerHTML = `${crumb(items)}<div class="pgicon">🎉</div><h1>授業おわり</h1>

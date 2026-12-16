@@ -195,6 +195,20 @@ nav.tabbar button.on{color:var(--ink);font-weight:500}
 nav.tabbar button.on .i{filter:none;opacity:1}
 .tbadge{position:absolute;margin-left:22px;margin-top:-2px;font-size:10px;background:var(--red);color:#fff;border-radius:8px;padding:0 5px;line-height:15px}
 
+/* timer bar (教科書の中のタイマー) */
+.tbar{position:fixed;left:0;right:0;bottom:calc(env(safe-area-inset-bottom) + 64px);z-index:19;display:flex;justify-content:center;pointer-events:none}
+.tbar.low{bottom:calc(env(safe-area-inset-bottom) + 8px)}
+.tbar .in{pointer-events:auto;width:calc(100% - 24px);max-width:696px;display:flex;align-items:center;gap:8px;background:#fff;border:1px solid var(--line);border-radius:10px;box-shadow:0 4px 16px rgba(15,15,15,.08);padding:7px 8px 7px 12px}
+.tbar .info{flex:1;min-width:0;display:flex;align-items:center;gap:8px;text-align:left}
+.tbar .time{font-weight:600;font-variant-numeric:tabular-nums;font-size:17px}
+.tbar .lab{font-size:12px;color:var(--mu);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tbar .tb{flex:none;border-radius:8px;padding:7px 11px;font-size:14px;font-weight:500;border:1px solid var(--line);background:#fff}
+.tbar .tb.main{background:var(--ink);color:#fff;border-color:var(--ink)}
+.tbar.run .in{border-color:#f1c8c6;background:#fffafa}
+.tbar.brk .in{border-color:#cfe3d6;background:#f8fcf9}
+body.withbar main{padding-bottom:calc(env(safe-area-inset-bottom) + 160px)}
+body.withbar .toast{bottom:calc(env(safe-area-inset-bottom) + 136px)}
+
 /* sheet */
 .sheet-bg{position:fixed;inset:0;background:rgba(15,15,15,.35);z-index:40;display:flex;align-items:flex-end;justify-content:center}
 .sheet{background:var(--bg);width:100%;max-width:720px;max-height:88vh;overflow-y:auto;border-radius:12px 12px 0 0;padding:8px 20px calc(env(safe-area-inset-bottom) + 20px);box-shadow:0 -4px 24px rgba(15,15,15,.12)}
@@ -225,9 +239,9 @@ nav.tabbar button.on .i{filter:none;opacity:1}
 <body>
 <main id="app"></main>
 
+<div class="tbar hidden" id="tbar"></div>
 <nav class="tabbar hidden" id="tabbar">
-  <button data-go="shelf"><span class="i">📚</span>本棚</button>
-  <button data-go="timer"><span class="i">⏱️</span><span id="tbTimer">タイマー</span></button>
+  <button data-go="shelf"><span class="i">📚</span>教科書</button>
   <button data-go="calendar"><span class="i">📅</span>カレンダー</button>
 </nav>
 
