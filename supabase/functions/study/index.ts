@@ -352,22 +352,25 @@ const DAILY_TOOL = {
 };
 // deno-lint-ignore no-explicit-any
 async function dailyOne(uid: string, book: any, day: string) {
-  const [{ data: sess }, { data: atts }, { data: chs }, { data: exs }] = await Promise.all([
+  const dayStart = new Date(Date.parse(day + "T00:00:00+09:00")).toISOString();
+  const [{ data: sess }, { data: atts }, { data: chs }, { data: exs }, { data: lss }] = await Promise.all([
     admin.from("sd_sessions").select("minutes,chapter_id").eq("user_id", uid).eq("book_id", book.id).eq("day", day),
     admin.from("sd_attempts").select("ok,picked,question_id").eq("user_id", uid).eq("book_id", book.id).eq("day", day),
     admin.from("sd_chapters").select("id,title,part,status,done_at,tip").eq("book_id", book.id).order("ord"),
     admin.from("sd_explains").select("title,chat,updated_at,created_at").eq("user_id", uid).eq("book_id", book.id)
-      .gte("updated_at", new Date(Date.parse(day + "T00:00:00+09:00")).toISOString()),
+      .gte("updated_at", dayStart),
+    admin.from("sd_lessons").select("chapter_id,units,current,done,chat,updated_at").eq("user_id", uid).eq("book_id", book.id).gte("updated_at", dayStart),
   ]);
   const chMap = new Map((chs ?? []).map((c) => [c.id, c]));
   const exToday = (exs ?? []).filter((e) => jstYmd(new Date(e.updated_at)) === day || jstYmd(new Date(e.created_at)) === day);
   const doneToday = (chs ?? []).filter((c) => c.done_at && jstYmd(new Date(c.done_at)) === day);
   const minutes = (sess ?? []).reduce((n, s) => n + (s.minutes || 0), 0);
-  if (!minutes && !(atts ?? []).length && !exToday.length && !doneToday.length) return null;
+  const lsToday = (lss ?? []).filter((l) => jstYmd(new Date(l.updated_at)) === day);
+  if (!minutes && !(atts ?? []).length && !exToday.length && !doneToday.length && !lsToday.length) return null;
 
   const byCh = new Map<string, number>();
   for (const s of sess ?? []) if (s.chapter_id) byCh.set(s.chapter_id, (byCh.get(s.chapter_id) ?? 0) + s.minutes);
-  const studied = [...new Set([...byCh.keys(), ...doneToday.map((c) => c.id)])].map((id) => chMap.get(id)).filter(Boolean);
+  const studied = [...new Set([...byCh.keys(), ...doneToday.map((c) => c.id), ...lsToday.map((l) => l.chapter_id)])].map((id) => chMap.get(id)).filter(Boolean);
 
   const qIds = [...new Set((atts ?? []).map((a) => a.question_id).filter(Boolean))];
   const { data: qrows } = qIds.length ? await admin.from("sd_questions").select("id,chapter_id,question,choices,answer,explanation").in("id", qIds) : { data: [] };
@@ -386,6 +389,17 @@ async function dailyOne(uid: string, book: any, day: string) {
       const ok = (atts ?? []).filter((a) => a.question_id === q.id).every((a) => a.ok);
       lines.push(`- ${ok ? "○" : "×"} ${String(q.question).slice(0, 200)}／正解：${q.choices?.[q.answer] ?? ""}／解説：${String(q.explanation).slice(0, 300)}`);
     }
+  }
+  // deno-lint-ignore no-explicit-any
+  const lessonLines = lsToday.map((l: any) => {
+    const ch = chMap.get(l.chapter_id);
+    const seen = (l.units ?? []).slice(0, l.done ? undefined : (l.current ?? 0) + 1);
+    // deno-lint-ignore no-explicit-any
+    return { title: ch?.title ?? "", units: seen.map((u: any) => u.title), text: seen.map((u: any) => `「${u.title}」${String(u.text).slice(0, 600)}`).join("\n"), qs: (l.chat ?? []).filter((m: any) => m.role === "user").map((m: any) => String(m.text).slice(0, 150)) };
+  });
+  if (lessonLines.length) {
+    lines.push("【受けた授業】");
+    for (const l of lessonLines) lines.push(`- ${l.title}：${l.units.join("／")}\n${l.text.slice(0, 2500)}${l.qs.length ? `\n授業中の質問：${l.qs.join("／")}` : ""}`);
   }
   if (exToday.length) {
     lines.push("【質問したこと】");
@@ -424,6 +438,10 @@ async function dailyOne(uid: string, book: any, day: string) {
       const ai = (e.chat ?? []).filter((m: any) => m.role === "ai").map((m: any) => String(m.text));
       blocks.push(toggle(e.title || "質問", ai.slice(0, 4).flatMap((t: string) => t.split(/\n{2,}/).filter((x) => x.trim()).slice(0, 8).map((x) => para(x.replace(/^#+\s*/, ""))))));
     }
+  }
+  if (lessonLines.length) {
+    blocks.push(h2("受けた授業"));
+    for (const l of lessonLines) blocks.push(li(`${l.title}：${l.units.join("／")}`));
   }
   if (arr(out.next).length) blocks.push(h2("次にやること"), ...arr(out.next).slice(0, 5).map(todoB));
   const logLines = studied.map((c) => `${c!.title}${byCh.get(c!.id) ? `：${byCh.get(c!.id)}分` : ""}${doneToday.some((d) => d.id === c!.id) ? "（完了）" : ""}`);

@@ -141,6 +141,7 @@ function plan(book) {
 
 /* ================= router ================= */
 function go(view, extra = {}) {
+  if (S.view === "lesson" && view !== "lesson") speechStop();
   S = { ...S, ...extra, view };
   render();
   window.scrollTo(0, 0);
@@ -185,7 +186,7 @@ VIEWS.shelf = () => {
     for (const c of chaptersOf(b.id)) if (c.status !== "done" && p.starts[c.id] && p.starts[c.id] <= today) todo.push({ b, c });
   }
   app.innerHTML = `
-    <div class="crumb" style="justify-content:flex-end"><button class="plain" id="logout">ログアウト</button></div>
+    <div class="crumb" style="justify-content:flex-end"><button class="plain" id="gear">⚙️ 設定</button></div>
     <div class="pgicon">📚</div>
     <h1>本棚</h1>
     <p class="desc">資格ごとにブックを分けて、計画・記録・確認問題をまとめます。</p>
@@ -214,7 +215,7 @@ VIEWS.shelf = () => {
     </div>
     ${books.some(b => b.archived) ? `<h3 class="small" style="margin-top:28px">しまったブック</h3><div class="db">${books.filter(b => b.archived).map(b => `<button class="r" data-book="${b.id}"><span>${esc(b.icon)}</span><span class="t">${esc(b.title)}</span></button>`).join("")}</div>` : ""}
   `;
-  $("logout").onclick = async () => { if (confirm("ログアウトしますか？")) await sb.auth.signOut(); };
+  $("gear").onclick = () => go("settings");
   $("addBook").onclick = () => go("newBook");
   app.querySelectorAll("[data-book]").forEach(b => b.onclick = () => go("book", { bookId: b.dataset.book, tab: "plan" }));
   app.querySelectorAll("[data-ch]").forEach(b => b.onclick = () => { const c = chOf(b.dataset.ch); go("chapter", { bookId: c.book_id, chapterId: c.id }); });
@@ -329,7 +330,10 @@ function tabPlan(b, chs, p) {
     body.innerHTML = `
       <div class="callout blue"><span class="ci">📷</span><div><b>目次を撮ってカリキュラムを作りましょう</b><br>目次のページを撮ると、AIが勉強しやすい単位に分けて、1日の目安から予定を組みます。</div></div>
       <div class="btns"><button class="btn" id="tocCam">📷 目次を撮る</button><button class="btn ghost" id="tocLib">🖼 写真から選ぶ</button></div>
+      <div class="callout"><span class="ci">📄</span><div><b>教科書がPDFなら</b><br>PDFを取り込むと、章ごとに分けて「授業」を受けられます（スキャンした画像のPDFでもOK）。</div></div>
+      <div class="btns"><button class="btn ghost" id="pdfIn">📄 教科書のPDFを取り込む</button></div>
       <button class="addrow" id="addCh">＋ 自分で章を追加する</button>`;
+    $("pdfIn").onclick = () => go("pdf", { bookId: b.id });
     $("tocCam").onclick = () => startToc(b, true);
     $("tocLib").onclick = () => startToc(b, false);
     $("addCh").onclick = () => editChapter(b, null);
@@ -355,7 +359,8 @@ function tabPlan(b, chs, p) {
       </button>`;
     }).join("")}</div>`).join("")
     + `<button class="addrow" id="addCh">＋ 章を追加</button>
-       <div class="btns" style="margin-top:14px"><button class="plain" id="reToc">📷 目次を撮り直して追加</button></div>`;
+       <div class="btns" style="margin-top:14px"><button class="plain" id="reToc">📷 目次を撮り直して追加</button><button class="plain" id="pdfIn">📄 ${b.pdf_pages ? "教科書PDFの取り込み状況" : "教科書のPDFを取り込む"}</button></div>`;
+  $("pdfIn").onclick = () => go("pdf", { bookId: b.id });
   body.querySelectorAll("[data-ch]").forEach(x => x.onclick = e => {
     if (e.target.closest("[data-toggle]")) return;
     go("chapter", { chapterId: x.dataset.ch });
@@ -555,6 +560,7 @@ VIEWS.chapter = () => {
     ${c.tip ? `<div class="callout"><span class="ci">💡</span><div>${esc(c.tip)}</div></div>` : ""}
     <h2>勉強する</h2>
     <div class="menu">
+      ${c.page_from ? `<button id="aLesson"><span class="i">🎓</span>授業を受ける<span class="small" style="margin-left:auto">PDF ${c.page_from}〜${c.page_to}ページ</span></button>` : ""}
       <button id="aTimer"><span class="i">⏱️</span>この章でポモドーロを始める</button>
       <button id="aQuiz"><span class="i">✏️</span>${q.length ? `確認問題を解く（${q.length}問）` : "確認問題を作って解く（5問）"}</button>
       ${q.length ? `<button id="aMore"><span class="i">➕</span>確認問題をあと5問作る</button>` : ""}
@@ -569,6 +575,7 @@ VIEWS.chapter = () => {
   $("aMore") && ($("aMore").onclick = async () => { await makeQuiz(c, 5); VIEWS.chapter(); });
   $("aAsk").onclick = () => newExplain(b.id, c.id);
   $("aEdit").onclick = () => editChapter(b, c);
+  $("aLesson") && ($("aLesson").onclick = () => openLesson(c.id));
   app.querySelectorAll("[data-ex]").forEach(x => x.onclick = () => openExplain(x.dataset.ex));
 };
 async function makeQuiz(c, n) {
@@ -980,6 +987,336 @@ sb.auth.onAuthStateChange(async (_ev, session) => {
   const u = session?.user || null;
   if (u?.id === user?.id && S.view !== "auth") return;
   user = u;
-  if (user) { overlay(true, "読み込み中…"); await loadAll(); overlay(false); go(T.state !== "idle" ? "timer" : "shelf"); }
+  if (user) { overlay(true, "読み込み中…"); await loadAll(); await loadPrefs(); overlay(false); go(T.state !== "idle" ? "timer" : "shelf"); }
   else { books = chapters = sessions = qs = explains = dailies = []; go("auth"); }
 });
+
+/* ================= 読み上げ ================= */
+const FN_L = "study-lesson";
+let PREFS = { tts: "device", rate: 1.0, ai_voice: "coral", device_voice: null };
+const AI_VOICES = [["coral", "コーラル（明るい女性）"], ["nova", "ノバ（やわらかい女性）"], ["shimmer", "シマー（落ち着いた女性）"], ["sage", "セージ（穏やか）"], ["alloy", "アロイ（中性的）"], ["ash", "アッシュ（落ち着いた男性）"], ["echo", "エコー（男性）"], ["onyx", "オニキス（低い男性）"], ["ballad", "バラード（やさしい男性）"], ["fable", "フェイブル（物語風）"], ["verse", "ヴァース（表情ゆたか）"]];
+async function loadPrefs() {
+  const { data } = await sb.from("sd_prefs").select("*").maybeSingle();
+  if (data) PREFS = { ...PREFS, ...data };
+}
+async function savePrefs(patch) {
+  Object.assign(PREFS, patch);
+  const { error } = await sb.from("sd_prefs").upsert({ tts: PREFS.tts, rate: PREFS.rate, ai_voice: PREFS.ai_voice, device_voice: PREFS.device_voice, updated_at: new Date().toISOString() });
+  if (error) toast("保存できませんでした：" + error.message);
+}
+const jaVoices = () => (window.speechSynthesis?.getVoices() || []).filter(v => /^ja/i.test(v.lang));
+if (window.speechSynthesis) window.speechSynthesis.onvoiceschanged = () => { if (S.view === "settings") VIEWS.settings(); };
+
+const player = new Audio();
+player.preload = "auto";
+const ttsCache = new Map();
+let speakToken = 0;
+let speakingKey = null;
+function speechStop() {
+  speakToken++; speakingKey = null;
+  try { window.speechSynthesis?.cancel(); } catch {}
+  try { player.pause(); } catch {}
+  document.querySelectorAll("[data-say].on").forEach(b => { b.classList.remove("on"); b.textContent = "▶︎ 読み上げ"; });
+}
+function chunks(text, max) {
+  const parts = String(text).replace(/\s+/g, " ").split(/(?<=[。！？!?])/);
+  const out = []; let cur = "";
+  for (const p of parts) { if ((cur + p).length > max && cur) { out.push(cur); cur = ""; } cur += p; }
+  if (cur.trim()) out.push(cur);
+  return out;
+}
+async function ttsBlob(text) {
+  const key = `${PREFS.ai_voice}|${PREFS.rate}|${text}`;
+  if (ttsCache.has(key)) return ttsCache.get(key);
+  const { data } = await sb.auth.getSession();
+  const r = await fetch(`${CFG.url}/functions/v1/${FN_L}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${data.session?.access_token}`, apikey: CFG.key },
+    body: JSON.stringify({ action: "tts", text, voice: PREFS.ai_voice, rate: PREFS.rate }),
+  });
+  if (!r.ok) { let m = "読み上げできませんでした"; try { m = (await r.json()).error || m; } catch {} throw new Error(m); }
+  const url = URL.createObjectURL(await r.blob());
+  ttsCache.set(key, url);
+  return url;
+}
+// mode: 設定の読み上げ方法。onEnd は最後まで読み終えたとき
+async function speak(text, key, onEnd) {
+  speechStop();
+  const my = ++speakToken; speakingKey = key;
+  const mode = PREFS.tts;
+  if (mode === "none" || !String(text || "").trim()) return;
+  if (mode === "device") {
+    if (!window.speechSynthesis) { toast("この端末は読み上げに対応していません"); return; }
+    const voice = jaVoices().find(v => v.voiceURI === PREFS.device_voice) || jaVoices()[0];
+    const list = chunks(text, 180);
+    list.forEach((t, i) => {
+      const u = new SpeechSynthesisUtterance(t);
+      u.lang = "ja-JP"; if (voice) u.voice = voice; u.rate = PREFS.rate;
+      if (i === list.length - 1) u.onend = () => { if (my === speakToken) { speakingKey = null; refreshSayButtons(); onEnd?.(); } };
+      window.speechSynthesis.speak(u);
+    });
+    return;
+  }
+  // AIの声：iPhoneで再生できるよう、タップした瞬間に一度鳴らしておく
+  try { player.src = "data:audio/mp3;base64,SUQzBAAAAAAAI1RTU0UAAAAPAAADTGF2ZjU4LjI5LjEwMAAAAAAAAAAAAAAA//tQAAAAAAAAAAAAAAAAAAAAAAAASW5mbwAAAA8AAAACAAABhgC7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7//////////////////////////////////////////////////////////////////8AAAAATGF2YzU4LjU0AAAAAAAAAAAAAAAAJAAAAAAAAAAAAYYoRBqpAAAAAAD/+xDEAAPAAAGkAAAAIAAANIAAAARMQU1FMy4xMDBVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV"; await player.play().catch(() => {}); } catch {}
+  const list = chunks(text, 1200);
+  try {
+    let next = ttsBlob(list[0]);
+    for (let i = 0; i < list.length; i++) {
+      const url = await next;
+      if (my !== speakToken) return;
+      if (i + 1 < list.length) next = ttsBlob(list[i + 1]);
+      player.src = url;
+      await player.play();
+      await new Promise(res => { player.onended = res; player.onpause = () => { if (my !== speakToken) res(); }; });
+      if (my !== speakToken) return;
+    }
+    speakingKey = null; refreshSayButtons(); onEnd?.();
+  } catch (e) { if (my === speakToken) { toast(e.message, 4000); speakingKey = null; refreshSayButtons(); } }
+}
+function refreshSayButtons() {
+  document.querySelectorAll("[data-say]").forEach(b => { const on = b.dataset.say === speakingKey; b.classList.toggle("on", on); b.textContent = on ? "■ 止める" : "▶︎ 読み上げ"; });
+}
+function bindSay(getText) {
+  app.querySelectorAll("[data-say]").forEach(b => b.onclick = () => {
+    if (b.dataset.say === speakingKey) { speechStop(); return; }
+    speak(getText(b.dataset.say), b.dataset.say);
+    refreshSayButtons();
+  });
+}
+
+/* ================= 設定 ================= */
+VIEWS.settings = () => {
+  const items = [["📚 本棚", () => go("shelf")]];
+  const vs = jaVoices();
+  app.innerHTML = `${crumb(items)}<div class="pgicon">⚙️</div><h1>設定</h1>
+    <h2>授業の読み上げ</h2>
+    <div class="field"><label>読み上げ方法</label><div class="seg" id="pT">
+      ${[["device", "📱 iPhoneの声（無料）"], ["ai", "🤖 AIの声"], ["none", "🔇 読み上げない"]].map(([k, n]) => `<button data-v="${k}" class="${PREFS.tts === k ? "on" : ""}">${n}</button>`).join("")}</div></div>
+    ${PREFS.tts === "ai" ? `<div class="callout yellow"><span class="ci">💴</span><div>AIの声は1分あたり約2.4円かかります（毎日20分で月1,500円ほど）。同じ文をもう一度聞くときは、アプリを開いている間はお金がかかりません。</div></div>` : ""}
+    <div class="field"><label>速さ</label><div class="seg" id="pR">${[0.8, 1.0, 1.2, 1.5].map(r => `<button data-v="${r}" class="${Number(PREFS.rate) === r ? "on" : ""}">${r === 1 ? "ふつう" : r + "倍"}</button>`).join("")}</div></div>
+    ${PREFS.tts === "device" ? `<div class="field"><label>iPhoneの声の種類</label><select class="inp" id="pDV">${vs.length ? vs.map(v => `<option value="${esc(v.voiceURI)}" ${v.voiceURI === PREFS.device_voice ? "selected" : ""}>${esc(v.name)}</option>`).join("") : `<option value="">標準の声</option>`}</select>
+      <p class="small">声を増やすには、iPhoneの「設定」→「アクセシビリティ」→「読み上げコンテンツ」→「声」→「日本語」から、追加の声（高音質）をダウンロードできます。</p></div>` : ""}
+    ${PREFS.tts === "ai" ? `<div class="field"><label>AIの声の種類</label><select class="inp" id="pAV">${AI_VOICES.map(([k, n]) => `<option value="${k}" ${PREFS.ai_voice === k ? "selected" : ""}>${n}</option>`).join("")}</select></div>` : ""}
+    ${PREFS.tts !== "none" ? `<div class="btns"><button class="btn ghost" data-say="test">▶︎ 読み上げ</button></div>` : ""}
+    <h2>アカウント</h2>
+    <div class="btns"><button class="btn ghost" id="logout">ログアウト</button></div>`;
+  bindCrumb(items);
+  const seg = (id, f) => $(id).querySelectorAll("button").forEach(x => x.onclick = async () => { speechStop(); await savePrefs(f(x.dataset.v)); VIEWS.settings(); });
+  seg("pT", v => ({ tts: v }));
+  seg("pR", v => ({ rate: Number(v) }));
+  $("pDV") && ($("pDV").onchange = e => savePrefs({ device_voice: e.target.value || null }));
+  $("pAV") && ($("pAV").onchange = e => { speechStop(); savePrefs({ ai_voice: e.target.value }); });
+  bindSay(() => "こんにちは。今日は、平均と分散について学びましょう。データのばらつきを、ひとつの数字で表す方法です。");
+  $("logout").onclick = async () => { if (confirm("ログアウトしますか？")) await sb.auth.signOut(); };
+};
+
+/* ================= PDFの取り込み ================= */
+let pdfJob = null; // { bookId, total, done:Set, running, stop, name, error }
+async function loadPdfJs() {
+  if (window.pdfjsLib) return window.pdfjsLib;
+  const lib = await import("https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build/pdf.min.mjs");
+  lib.GlobalWorkerOptions.workerSrc = "https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build/pdf.worker.min.mjs";
+  window.pdfjsLib = lib;
+  return lib;
+}
+async function pageDoneSet(bookId) {
+  const done = new Set();
+  for (let from = 0; ; from += 1000) {
+    const { data, error } = await sb.from("sd_pages").select("page_no").eq("book_id", bookId).range(from, from + 999);
+    if (error || !data?.length) break;
+    data.forEach(r => done.add(r.page_no));
+    if (data.length < 1000) break;
+  }
+  return done;
+}
+VIEWS.pdf = async () => {
+  const b = bookOf(S.bookId);
+  if (!b) return go("shelf");
+  const items = [["📚 本棚", () => go("shelf")], [`${b.icon} ${b.title}`, () => go("book", { tab: "plan" })]];
+  const job = pdfJob && pdfJob.bookId === b.id ? pdfJob : null;
+  const done = job ? job.done : await pageDoneSet(b.id);
+  const total = job?.total || b.pdf_pages || 0;
+  const pct = total ? Math.round(done.size / total * 100) : 0;
+  const linked = chaptersOf(b.id).filter(c => c.page_from).length;
+  if (S.view !== "pdf") return;
+  app.innerHTML = `${crumb(items)}<div class="pgicon">📄</div><h1>教科書のPDF</h1>
+    <p class="desc">スキャンした教科書を1ページずつAIが読み取り、章ごとに分けて「授業」を受けられるようにします。PDFそのものは保存しません。</p>
+    ${total ? `<div class="props">
+      <div class="prop"><span class="k">📄 ファイル</span><span class="v">${esc(job?.name || b.pdf_name || "")}</span></div>
+      <div class="prop"><span class="k">📈 読み取り</span><span class="v">${done.size} / ${total}ページ（${pct}%）<div class="bar"><i style="width:${pct}%"></i></div></span></div>
+      <div class="prop"><span class="k">📚 授業できる章</span><span class="v">${linked}章</span></div>
+    </div>` : ""}
+    ${job?.running ? `<div class="callout blue"><span class="ci">⏳</span><div><b>読み取り中です</b>（${job.status || ""}）<br>この画面を開いたままにしてください。画面を閉じても、読み取ったページは保存されているので、同じPDFを選べば続きから再開できます。</div></div>
+      <div class="btns"><button class="btn ghost" id="stop">一時停止</button></div>`
+    : `${job?.error ? `<div class="callout red"><span class="ci">⚠️</span><div>${esc(job.error)}</div></div>` : ""}
+      <div class="btns"><button class="btn" id="pick">${total && done.size < total ? "📄 同じPDFを選んで続きから読み取る" : total ? "📄 PDFを選び直す" : "📄 PDFを選ぶ"}</button></div>
+      ${total && done.size >= total ? `<div class="btns"><button class="btn dark" id="struct">🧩 章とページの対応を作り直す</button></div>` : ""}`}
+    <div class="callout"><span class="ci">💴</span><div>読み取りは1ページ約2円です（200ページで約360円、最初の1回だけ）。1ページ10秒ほどかかるので、200ページなら30分前後です。</div></div>
+    <input type="file" id="pdfFile" accept="application/pdf" class="hidden">`;
+  bindCrumb(items);
+  $("stop") && ($("stop").onclick = () => { job.stop = true; job.status = "止めています…"; VIEWS.pdf(); });
+  $("struct") && ($("struct").onclick = () => runStructure(b));
+  $("pick") && ($("pick").onclick = () => $("pdfFile").click());
+  $("pdfFile").onchange = e => { const f = e.target.files[0]; e.target.value = ""; if (f) runPdf(b, f); };
+};
+async function runPdf(b, file) {
+  let doc;
+  try {
+    overlay(true, "PDFを開いています…");
+    const lib = await loadPdfJs();
+    doc = await lib.getDocument({ data: await file.arrayBuffer() }).promise;
+  } catch (e) { overlay(false); toast("PDFを開けませんでした：" + e.message, 5000); return; }
+  overlay(false);
+  const total = doc.numPages;
+  if (total > 600) { toast("600ページまでのPDFにしてください", 4000); return; }
+  if (b.pdf_pages && b.pdf_pages !== total && !confirm(`前に取り込んだPDF（${b.pdf_pages}ページ）とページ数が違います。最初から取り込み直しますか？`)) return;
+  if (b.pdf_pages && b.pdf_pages !== total) await sb.from("sd_pages").delete().eq("book_id", b.id);
+  await sb.from("sd_books").update({ pdf_pages: total, pdf_name: file.name.slice(0, 200) }).eq("id", b.id);
+  b.pdf_pages = total; b.pdf_name = file.name;
+  const done = await pageDoneSet(b.id);
+  const job = pdfJob = { bookId: b.id, total, done, running: true, stop: false, name: file.name, status: "準備中", error: null };
+  let lock = null;
+  try { lock = await navigator.wakeLock?.request("screen"); } catch {}
+  const refresh = () => { if (S.view === "pdf") VIEWS.pdf(); };
+  refresh();
+  const todo = []; for (let i = 1; i <= total; i++) if (!done.has(i)) todo.push(i);
+  const render = async n => {
+    const page = await doc.getPage(n);
+    const v1 = page.getViewport({ scale: 1 });
+    const scale = Math.min(2.2, 1600 / Math.max(v1.width, v1.height));
+    const vp = page.getViewport({ scale });
+    const c = document.createElement("canvas"); c.width = Math.round(vp.width); c.height = Math.round(vp.height);
+    const ctx = c.getContext("2d"); ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, c.width, c.height);
+    await page.render({ canvasContext: ctx, viewport: vp }).promise;
+    const blob = await new Promise(r => c.toBlob(r, "image/jpeg", 0.8));
+    page.cleanup();
+    return toB64(blob);
+  };
+  const batches = []; for (let i = 0; i < todo.length; i += 2) batches.push(todo.slice(i, i + 2));
+  let idx = 0, fails = 0;
+  const worker = async () => {
+    while (!job.stop && idx < batches.length) {
+      const batch = batches[idx++];
+      try {
+        const pages = [];
+        for (const n of batch) pages.push({ no: n, b64: await render(n) });
+        const { data, error } = await sb.functions.invoke(FN_L, { body: { action: "ocr", book_id: b.id, pages } });
+        if (error || data?.error) { let m = data?.error || error.message; try { m = (await error.context.json()).error || m; } catch {} throw new Error(m); }
+        data.done.forEach(n => done.add(n));
+        job.status = `${done.size} / ${total}ページ`;
+        refresh();
+      } catch (e) {
+        fails++; console.error(e);
+        if (fails >= 4) { job.stop = true; job.error = "読み取りに何度か失敗しました：" + e.message + "　もう一度PDFを選ぶと続きから再開できます。"; }
+      }
+    }
+  };
+  job.status = `${done.size} / ${total}ページ`; refresh();
+  await Promise.all([worker(), worker(), worker()]);
+  try { lock?.release(); } catch {}
+  job.running = false;
+  if (!job.stop && done.size >= total) { refresh(); await runStructure(b); }
+  else refresh();
+}
+async function runStructure(b) {
+  overlay(true, "章とページの対応を作っています…", "1分ほどかかります");
+  try {
+    const { data, error } = await sb.functions.invoke(FN_L, { body: { action: "structure", book_id: b.id } });
+    if (error || data?.error) { let m = data?.error || error.message; try { m = (await error.context.json()).error || m; } catch {} throw new Error(m); }
+    await loadAll();
+    toast(`授業の準備ができました（${data.updated}章を対応づけ・${data.added}章を追加）`, 4000);
+    go("book", { bookId: b.id, tab: "plan" });
+  } catch (e) { toast(e.message, 5000); } finally { overlay(false); }
+}
+
+/* ================= 授業 ================= */
+let LS = null; // 表示中の授業 { ...row, picked:{}, view }
+async function openLesson(chapterId, regenerate = false) {
+  overlay(true, regenerate ? "授業を作り直しています…" : "授業を準備しています…", "初めての章は1〜2分かかります");
+  try {
+    const { data, error } = await sb.functions.invoke(FN_L, { body: { action: "lesson", chapter_id: chapterId, regenerate } });
+    if (error || data?.error) { let m = data?.error || error.message; try { m = (await error.context.json()).error || m; } catch {} throw new Error(m); }
+    LS = { ...data, picked: {} };
+    LS.view = Math.min(LS.current || 0, LS.units.length - 1);
+    go("lesson", { chapterId });
+  } catch (e) { toast(e.message, 5000); } finally { overlay(false); }
+}
+async function saveLessonProgress() {
+  const current = Math.max(LS.current || 0, LS.view);
+  const done = LS.done || LS.finished === true;
+  LS.current = current;
+  await sb.from("sd_lessons").update({ current, done, updated_at: new Date().toISOString() }).eq("id", LS.id);
+}
+VIEWS.lesson = () => {
+  if (!LS) return go("shelf");
+  const c = chOf(LS.chapter_id), b = bookOf(LS.book_id);
+  const items = [["📚 本棚", () => go("shelf")], [`${b?.icon || ""} ${b?.title || ""}`, () => go("book", { tab: "plan" })], [c?.title || "章", () => go("chapter", { chapterId: LS.chapter_id })]];
+  const n = LS.units.length;
+  if (LS.view >= n) {
+    app.innerHTML = `${crumb(items)}<div class="pgicon">🎉</div><h1>授業おわり</h1>
+      <p class="desc">「${esc(c?.title || "")}」の授業をすべて受けました。おつかれさまでした。</p>
+      <div class="menu">
+        ${c && c.status !== "done" ? `<button id="eDone"><span class="i">✅</span>この章を完了にする</button>` : ""}
+        <button id="eQuiz"><span class="i">✏️</span>確認問題で力だめし</button>
+        <button id="eBack"><span class="i">↩︎</span>最初の単元から見直す</button>
+        <button id="eRe"><span class="i">🔄</span>授業を作り直す（説明を変えてほしいとき）</button>
+      </div>`;
+    bindCrumb(items);
+    $("eDone") && ($("eDone").onclick = async () => { await setStatus(c, "done"); toast("完了にしました 🎉"); go("chapter", { chapterId: c.id }); });
+    $("eQuiz").onclick = async () => { if (!qs.some(x => x.chapter_id === c.id)) await makeQuiz(c, 5); if (qs.some(x => x.chapter_id === c.id)) startQuiz({ chapterId: c.id }); };
+    $("eBack").onclick = () => { LS.view = 0; VIEWS.lesson(); window.scrollTo(0, 0); };
+    $("eRe").onclick = () => { if (confirm("授業を作り直しますか？（進み具合と質問の記録はリセットされます）")) openLesson(LS.chapter_id, true); };
+    return;
+  }
+  const u = LS.units[LS.view];
+  const picked = LS.picked[LS.view];
+  const chat = (LS.chat || []).map((m, i) => ({ ...m, i })).filter(m => m.unit === LS.view);
+  app.innerHTML = `${crumb(items)}
+    <div class="qmeta" style="margin-top:14px"><span>🎓 授業　${LS.view + 1} / ${n}</span><span>${esc(c?.title || "")}</span></div>
+    <div class="progress">${LS.units.map((_, i) => `<i class="${i < LS.view ? "ok" : i === LS.view ? "cur" : ""}"></i>`).join("")}</div>
+    <h1 style="font-size:24px;margin-top:14px">${esc(u.title)}</h1>
+    ${PREFS.tts !== "none" ? `<div class="btns"><button class="btn ghost" data-say="u${LS.view}">▶︎ 読み上げ</button></div>` : ""}
+    <div class="md">${md(u.text)}</div>
+    ${u.check ? `<div class="qcard">
+      <div class="qmeta"><span>✅ ここまでの確認</span></div>
+      <div class="qtext md">${md(u.check.question)}</div>
+      <div class="choices">${u.check.choices.map((ch, i) => `<button class="choice ${picked !== undefined ? (i === u.check.answer ? "ok" : i === picked ? "ng" : "") : ""}" data-i="${i}" ${picked !== undefined ? "disabled" : ""}><span class="n">${i + 1}</span><span class="md">${mdInline(ch)}</span></button>`).join("")}</div>
+      ${picked !== undefined ? `<div class="callout ${picked === u.check.answer ? "green" : "red"}" style="margin-bottom:0"><span class="ci">${picked === u.check.answer ? "⭕" : "❌"}</span><div><b>${picked === u.check.answer ? "正解！" : `正解は ${u.check.answer + 1}`}</b><div class="md" style="margin-top:6px">${md(u.check.explanation)}</div></div></div>` : ""}
+    </div>` : ""}
+    ${chat.length ? `<h3>💬 質問</h3><div class="msgs">${chat.map(m => m.role === "user" ? `<div class="mu-q">${esc(m.text)}</div>` : `<div class="mu-a"><div class="md">${md(m.text)}</div>${PREFS.tts !== "none" && m.speech ? `<button class="plain" data-say="c${m.i}">▶︎ 読み上げ</button>` : ""}</div>`).join("")}</div>` : ""}
+    <div class="askbar"><textarea class="inp" id="lq" placeholder="先生に質問する（例：なんで2乗するの？／もう少し例を出して）"></textarea><button class="btn" id="ls">送る</button></div>
+    <div class="btns" style="margin-top:18px">
+      <button class="btn ghost" id="prev" ${LS.view ? "" : "disabled"}>‹ 前へ</button>
+      <button class="btn dark" id="next">${LS.view + 1 < n ? "次の単元へ ›" : "授業をおわる ›"}</button>
+    </div>`;
+  bindCrumb(items);
+  bindSay(k => k[0] === "u" ? (LS.units[+k.slice(1)].speech || LS.units[+k.slice(1)].text) : (LS.chat[+k.slice(1)].speech || LS.chat[+k.slice(1)].text));
+  app.querySelectorAll(".choice").forEach(x => x.onclick = () => {
+    LS.picked[LS.view] = +x.dataset.i;
+    if (navigator.vibrate) navigator.vibrate(+x.dataset.i === u.check.answer ? 30 : [40, 60, 40]);
+    VIEWS.lesson();
+  });
+  $("prev").onclick = () => { speechStop(); LS.view--; VIEWS.lesson(); window.scrollTo(0, 0); };
+  $("next").onclick = async () => {
+    speechStop();
+    LS.view++;
+    if (LS.view >= n) LS.done = true;
+    VIEWS.lesson(); window.scrollTo(0, 0);
+    await saveLessonProgress();
+  };
+  $("ls").onclick = async () => {
+    const q = $("lq").value.trim(); if (!q) return;
+    $("ls").disabled = true;
+    LS.chat = [...(LS.chat || []), { unit: LS.view, role: "user", text: q }, { unit: LS.view, role: "ai", text: "考えています…" }];
+    VIEWS.lesson(); window.scrollTo(0, document.body.scrollHeight);
+    try {
+      const { data, error } = await sb.functions.invoke(FN_L, { body: { action: "lesson_ask", lesson_id: LS.id, unit: LS.view, q } });
+      if (error || data?.error) { let m = data?.error || error.message; try { m = (await error.context.json()).error || m; } catch {} throw new Error(m); }
+      LS.chat = data.chat;
+      VIEWS.lesson(); window.scrollTo(0, document.body.scrollHeight);
+      const last = LS.chat[LS.chat.length - 1];
+      if (PREFS.tts !== "none" && last?.speech) { speak(last.speech, `c${LS.chat.length - 1}`); refreshSayButtons(); }
+    } catch (e) { LS.chat = LS.chat.slice(0, -2); $("lq") && ($("lq").value = q); VIEWS.lesson(); toast(e.message, 5000); }
+  };
+};
