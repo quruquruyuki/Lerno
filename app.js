@@ -114,13 +114,30 @@ function streak() {
   return n;
 }
 
-/* 学習計画：残りの章を、1日の目安時間で前から順に割り振る */
+/* 曜日ごとの勉強時間（日〜土）。0は休み。全部0なら毎日45分として扱う */
+const WD_ORDER = [1, 2, 3, 4, 5, 6, 0]; // 表示は月曜はじまり
+function weekMin(book) {
+  let w = Array.isArray(book.week_min) && book.week_min.length === 7 ? book.week_min.map(n => Math.max(0, +n || 0))
+    : [0, 1, 2, 3, 4, 5, 6].map(d => (d === 0 || d === 6 ? book.min_holiday : book.min_weekday) || 45);
+  if (!w.some(n => n > 0)) w = [45, 45, 45, 45, 45, 45, 45];
+  return w;
+}
+function weekSummary(book) {
+  const w = weekMin(book);
+  const groups = new Map();
+  for (const d of WD_ORDER) { const k = w[d]; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(WD[d]); }
+  return [...groups.entries()].sort((a, b) => b[0] - a[0]).map(([m, ds]) => `${ds.join("")} ${m ? m + "分" : "休み"}`).join("・");
+}
+
+/* 学習計画：残りの章を、曜日ごとの勉強時間で前から順に割り振る */
 function plan(book) {
   const chs = chaptersOf(book.id);
   const res = {}, starts = {};
   const today = ymd();
   let day = today;
-  const cap = d => Math.max(10, (isHoliday(d) ? book.min_holiday : book.min_weekday) || 45);
+  const wk = weekMin(book);
+  const cap = d => wk[parseYmd(d).getDay()];
+  const nextDay = () => { let g = 0; do { day = addDays(day, 1); left = cap(day); } while (left <= 0 && g++ < 14); };
   let left = Math.max(0, cap(day) - minutesOn(day, book.id));
   let finish = null;
   for (const c of chs) {
@@ -128,10 +145,10 @@ function plan(book) {
     let need = Math.max(10, c.est_min || 60);
     if (c.status === "doing") need = Math.ceil(need / 2);
     let guard = 0;
-    if (left <= 0) { day = addDays(day, 1); left = cap(day); }
+    if (left <= 0) nextDay();
     starts[c.id] = day;
     while (need > 0 && guard++ < 2000) {
-      if (left <= 0) { day = addDays(day, 1); left = cap(day); continue; }
+      if (left <= 0) { nextDay(); continue; }
       const take = Math.min(need, left); need -= take; left -= take;
     }
     res[c.id] = day; finish = day;
@@ -231,8 +248,8 @@ function bookForm(b) {
     <div class="field"><label>試験・教材（AIへのヒントになります）</label><input class="inp" id="fExam" value="${esc(v.exam || "")}" placeholder="例：統計検定3級（CBT）公式問題集"></div>
     <div class="field"><label>色</label><div class="seg" id="fColor">${COLORS.map(c => `<button data-v="${c}" class="${v.color === c ? "on" : ""}"><span class="dot" style="background:var(--${c})"></span>${{ red: "赤", orange: "橙", yellow: "黄", green: "緑", blue: "青", purple: "紫", pink: "桃", brown: "茶", gray: "灰" }[c]}</button>`).join("")}</div></div>
     <div class="field"><label>受験日（未定なら空のまま）</label><input class="inp" type="date" id="fDate" value="${esc(v.exam_date || "")}"></div>
-    <div class="field"><label>平日の目安</label><div class="seg" id="fWd">${[30, 45, 60, 90].map(m => `<button data-v="${m}" class="${v.min_weekday === m ? "on" : ""}">${m}分</button>`).join("")}</div></div>
-    <div class="field"><label>休日の目安</label><div class="seg" id="fHd">${[30, 45, 60, 90, 120].map(m => `<button data-v="${m}" class="${v.min_holiday === m ? "on" : ""}">${m}分</button>`).join("")}</div></div>`;
+    <div class="field"><label>曜日ごとの勉強時間（予定はこの時間で組みます。「休み」の日は予定を入れません）</label>
+      <div class="week">${WD_ORDER.map(d => `<div class="wrow"><span class="wd ${d === 0 ? "sun" : d === 6 ? "sat" : ""}">${WD[d]}</span><div class="seg" id="fW${d}">${[0, 15, 30, 45, 60, 90, 120].map(m => `<button data-v="${m}" class="${weekMin(v)[d] === m ? "on" : ""}">${m ? m : "休み"}</button>`).join("")}</div></div>`).join("")}</div></div>`;
 }
 function bindSeg(id) {
   const el = $(id);
@@ -244,7 +261,7 @@ function readForm() {
     icon: seg("fIcon") || "📘", color: seg("fColor") || "red",
     title: $("fTitle").value.trim(), exam: $("fExam").value.trim() || null,
     exam_date: $("fDate").value || null,
-    min_weekday: +(seg("fWd") || 45), min_holiday: +(seg("fHd") || 45),
+    week_min: [0, 1, 2, 3, 4, 5, 6].map(d => +(seg("fW" + d) ?? 45)),
   };
 }
 VIEWS.newBook = () => {
@@ -253,7 +270,7 @@ VIEWS.newBook = () => {
     <p class="desc">試験や教材ごとに1冊。あとから変えられます。</p>
     ${bookForm()}
     <div class="btns" style="margin-top:20px"><button class="btn full" id="save">作成する</button></div>`;
-  bindCrumb(items); ["fIcon", "fColor", "fWd", "fHd"].forEach(bindSeg);
+  bindCrumb(items); ["fIcon", "fColor", "fW0", "fW1", "fW2", "fW3", "fW4", "fW5", "fW6"].forEach(bindSeg);
   $("save").onclick = async () => {
     const v = readForm();
     if (!v.title) { toast("名前を入れてください"); return; }
@@ -294,7 +311,7 @@ VIEWS.book = () => {
     <div class="props">
       <div class="prop"><span class="k">📝 試験</span><span class="v">${b.exam ? esc(b.exam) : `<span class="empty-v">未設定</span>`}</span></div>
       <div class="prop"><span class="k">📅 受験日</span><button class="v" id="pDate">${b.exam_date ? `${md_(b.exam_date)}　<span class="tag ${daysBetween(today, b.exam_date) < 14 ? "warn" : ""}">あと${daysBetween(today, b.exam_date)}日</span>` : `<span class="empty-v">未定（タップで設定）</span>`}</button></div>
-      <div class="prop"><span class="k">⏰ 1日の目安</span><span class="v">平日 ${b.min_weekday}分 ／ 休日 ${b.min_holiday}分</span></div>
+      <div class="prop"><span class="k">⏰ 1日の目安</span><span class="v">${esc(weekSummary(b))}</span></div>
       <div class="prop"><span class="k">📈 進捗</span><span class="v">${chs.length ? `${done}/${chs.length}章（${pct}%）<div class="bar"><i style="width:${pct}%"></i></div>` : `<span class="empty-v">—</span>`}</span></div>
       <div class="prop"><span class="k">⏱️ 勉強時間</span><span class="v">合計 ${hm(total)}　<span class="small">今日 ${hm(minutesOn(today, b.id))}</span></span></div>
     </div>
@@ -513,7 +530,7 @@ function tabSet(b) {
     <hr>
     <div class="btns"><button class="btn ghost" id="arc">${b.archived ? "📤 本棚に戻す" : "📥 しまう（試験が終わったら）"}</button></div>
     <div class="btns"><button class="btn danger" id="del">🗑 ブックを削除</button></div>`;
-  ["fIcon", "fColor", "fWd", "fHd"].forEach(bindSeg);
+  ["fIcon", "fColor", "fW0", "fW1", "fW2", "fW3", "fW4", "fW5", "fW6"].forEach(bindSeg);
   $("save").onclick = async () => {
     const v = readForm();
     if (!v.title) { toast("名前を入れてください"); return; }

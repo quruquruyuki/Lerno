@@ -120,6 +120,14 @@ textarea.inp{resize:vertical;min-height:80px}
 .seg button{border:1px solid var(--line);border-radius:6px;padding:6px 11px;font-size:14px}
 .seg button.on{background:var(--ink);color:#fff;border-color:var(--ink)}
 
+/* 曜日ごとの時間 */
+.week{display:flex;flex-direction:column;gap:6px}
+.wrow{display:flex;align-items:center;gap:8px}
+.wrow .wd{flex:none;width:22px;text-align:center;font-size:14px;font-weight:600}
+.wrow .wd.sun{color:var(--red)}.wrow .wd.sat{color:var(--blue)}
+.wrow .seg{gap:4px;flex-wrap:nowrap;overflow-x:auto}
+.wrow .seg button{padding:5px 8px;font-size:13px;flex:none}
+
 /* pics */
 .pics{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin:10px 0}
 .pic{position:relative;aspect-ratio:3/4;border-radius:6px;overflow:hidden;background:var(--side);border:1px solid var(--line)}
