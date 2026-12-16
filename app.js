@@ -828,6 +828,40 @@ async function logSession(minutes, kind = "pomodoro") {
   const { data, error } = await sb.from("sd_sessions").insert(row).select("*").single();
   if (error) { toast("記録できませんでした：" + error.message, 4000); return; }
   sessions.push(data);
+  if (!data.chapter_id) setTimeout(() => askChapterFor(data), 300);
+  return data;
+}
+/* 章を選ばずに記録した勉強時間に、あとから章を付ける */
+function askChapterFor(sess, after) {
+  const b = bookOf(sess.book_id);
+  if (!b) return;
+  const chs = chaptersOf(b.id);
+  if (!chs.length) return;
+  const p = plan(b), today = ymd();
+  const sug = chs.filter(c => c.status === "doing" || (c.status !== "done" && p.starts[c.id] && p.starts[c.id] <= today));
+  const rest = chs.filter(c => !sug.includes(c));
+  const row = c => `<button data-id="${c.id}"><span class="i">${c.status === "done" ? "✅" : c.status === "doing" ? "🔷" : "▫️"}</span><span style="flex:1">${esc(c.title)}</span><span class="small">${c.status !== "done" && p.dates[c.id] ? md_(p.dates[c.id]) : ""}</span></button>`;
+  sheet(`<h3>${sess.kind === "pomodoro" ? "🍅" : "✎"} ${hm(sess.minutes)}、どの章を勉強しましたか？</h3>
+    <p class="small" style="margin-top:0">選ぶと、その章の勉強時間とペースの計算に入ります。</p>
+    ${sug.length ? `<div class="dbgroup"><span>⭐ いま進めている章</span></div><div class="menu">${sug.map(row).join("")}</div>` : ""}
+    <div class="dbgroup"><span>ほかの章</span></div><div class="menu">${rest.map(row).join("")}</div>
+    <div class="btns"><button class="btn ghost" data-id="">あとで決める（カレンダーから選べます）</button></div>`, (el, close) => {
+    el.querySelectorAll("[data-id]").forEach(x => x.onclick = async () => {
+      close();
+      const cid = x.dataset.id || null;
+      if (!cid) return;
+      const { error } = await sb.from("sd_sessions").update({ chapter_id: cid }).eq("id", sess.id);
+      if (error) return toast("保存できませんでした");
+      sess.chapter_id = cid;
+      const loc = sessions.find(z => z.id === sess.id); if (loc) loc.chapter_id = cid;
+      const c = chOf(cid);
+      if (c && c.status === "todo") await setStatus(c, "doing");
+      // 次のポモドーロもこの章で続けられるように
+      if (T.bookId === b.id && (T.state === "idle" || T.mode !== "focus")) { T.chapterId = cid; saveT(); renderTbar(); }
+      toast(`「${c?.title || ""}」に記録しました`);
+      render(); after?.();
+    });
+  });
 }
 async function timerTick() {
   if (T.state === "run" && Date.now() >= T.endAt) {
@@ -1047,6 +1081,7 @@ function manualLog(day) {
       const { data, error } = await sb.from("sd_sessions").insert(row).select("*").single();
       if (error) return toast("記録できませんでした");
       sessions.push(data); close(); toast("記録しました"); render();
+      setTimeout(() => askChapterFor(data), 300);
     };
   });
 }
@@ -1086,7 +1121,7 @@ VIEWS.calendar = () => {
     <div class="calhead"><button class="plain" id="prev">‹</button><b>${y}年${m}月</b><button class="plain" id="next">›</button></div>
     <div class="cal">${WD.map(w => `<div class="w">${w}</div>`).join("")}${cells}</div>
     <h2>${md_(S.calDay)}</h2>
-    <div class="db">${daySessions.map(s => { const b = bookOf(s.book_id), c = chOf(s.chapter_id); return `<div class="r"><span class="dot" style="background:var(--${colorOf(b)})"></span><span class="t">${esc(b?.title || "")}<div class="s">${c ? esc(c.title) : ""}${s.kind === "pomodoro" ? "　🍅" : "　✎"}</div></span><span class="e">${hm(s.minutes)}<button class="plain" data-del="${s.id}">✕</button></span></div>`; }).join("") || `<div class="empty">この日の記録はありません。</div>`}</div>
+    <div class="db">${daySessions.map(s => { const b = bookOf(s.book_id), c = chOf(s.chapter_id); return `<div class="r"><span class="dot" style="background:var(--${colorOf(b)})"></span><button class="t" data-sess="${s.id}" style="text-align:left">${esc(b?.title || "")}<div class="s">${c ? esc(c.title) : `<span style="color:var(--orange)">章を選ぶ ›</span>`}${s.kind === "pomodoro" ? "　🍅" : "　✎"}</div></button><span class="e">${hm(s.minutes)}<button class="plain" data-del="${s.id}">✕</button></span></div>`; }).join("") || `<div class="empty">この日の記録はありません。</div>`}</div>
     <button class="addrow" id="add">＋ この日に記録を追加</button>
     <h3>Notionのまとめ</h3>
     <div class="db">${dailies.filter(d => d.day === S.calDay && (!S.calBook || d.book_id === S.calBook)).map(d => { const b = bookOf(d.book_id); return `<a class="r" href="${esc(d.notion_url)}" target="_blank" rel="noopener" style="color:inherit;text-decoration:none"><span>📝</span><span class="t">${esc(md_(d.day))} ${esc(b?.title || "")}<div class="s">Notionで開く</div></span><span class="e">›</span></a>`; }).join("") || `<div class="empty" style="padding:10px 4px">${S.calDay < today ? "この日のまとめはありません。" : "毎日0時すぎに、前の日の勉強が自動でNotionの「勉強ノート」にまとめられます。"}</div>`}</div>
@@ -1106,6 +1141,7 @@ VIEWS.calendar = () => {
   app.querySelectorAll("[data-d]").forEach(x => x.onclick = () => { S.calDay = x.dataset.d; VIEWS.calendar(); });
   $("cb").querySelectorAll("button").forEach(x => x.onclick = () => { S.calBook = x.dataset.v; VIEWS.calendar(); });
   $("add").onclick = () => manualLog(S.calDay);
+  app.querySelectorAll("[data-sess]").forEach(x => x.onclick = () => { const ss = sessions.find(z => z.id === x.dataset.sess); if (ss) askChapterFor(ss); });
   app.querySelectorAll("[data-del]").forEach(x => x.onclick = async () => {
     if (!confirm("この記録を削除しますか？")) return;
     const { error } = await sb.from("sd_sessions").delete().eq("id", x.dataset.del);
