@@ -1194,11 +1194,13 @@ sb.auth.onAuthStateChange(async (_ev, session) => {
 
 /* ================= 読み上げ ================= */
 const FN_L = "study-lesson";
-let PREFS = { tts: "device", rate: 1.0, ai_voice: "coral", device_voice: null };
-const AI_VOICES = [["coral", "コーラル（明るい女性）"], ["nova", "ノバ（やわらかい女性）"], ["shimmer", "シマー（落ち着いた女性）"], ["sage", "セージ（穏やか）"], ["alloy", "アロイ（中性的）"], ["ash", "アッシュ（落ち着いた男性）"], ["echo", "エコー（男性）"], ["onyx", "オニキス（低い男性）"], ["ballad", "バラード（やさしい男性）"], ["fable", "フェイブル（物語風）"], ["verse", "ヴァース（表情ゆたか）"]];
+let PREFS = { tts: "device", rate: 1.0, ai_voice: "Kore", device_voice: null };
+// AIの声（Gemini）。2026-12 に OpenAI の声から入れ替え
+const AI_VOICES = [["Kore", "Kore（しっかり・落ち着いた）"], ["Achird", "Achird（親しみやすい）"], ["Sulafat", "Sulafat（あたたかい）"], ["Vindemiatrix", "Vindemiatrix（やさしい）"], ["Achernar", "Achernar（やわらかい）"], ["Aoede", "Aoede（さわやか）"], ["Charon", "Charon（説明が上手）"], ["Sadaltager", "Sadaltager（物知り）"], ["Iapetus", "Iapetus（はっきり）"], ["Schedar", "Schedar（落ち着いた・一定）"], ["Gacrux", "Gacrux（大人っぽい）"], ["Puck", "Puck（明るい）"]];
 async function loadPrefs() {
   const { data } = await sb.from("sd_prefs").select("*").maybeSingle();
   if (data) PREFS = { ...PREFS, ...data };
+  if (!AI_VOICES.some(([k]) => k === PREFS.ai_voice)) PREFS.ai_voice = "Kore";  // 以前の OpenAI の声から移す
 }
 async function savePrefs(patch) {
   Object.assign(PREFS, patch);
@@ -1260,7 +1262,7 @@ async function speak(text, key, onEnd) {
   }
   // AIの声：iPhoneで再生できるよう、タップした瞬間に一度鳴らしておく
   try { player.src = "data:audio/mp3;base64,SUQzBAAAAAAAI1RTU0UAAAAPAAADTGF2ZjU4LjI5LjEwMAAAAAAAAAAAAAAA//tQAAAAAAAAAAAAAAAAAAAAAAAASW5mbwAAAA8AAAACAAABhgC7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7//////////////////////////////////////////////////////////////////8AAAAATGF2YzU4LjU0AAAAAAAAAAAAAAAAJAAAAAAAAAAAAYYoRBqpAAAAAAD/+xDEAAPAAAGkAAAAIAAANIAAAARMQU1FMy4xMDBVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV"; await player.play().catch(() => {}); } catch {}
-  const list = chunks(text, 1200);
+  const list = chunks(text, 600);
   try {
     let next = ttsBlob(list[0]);
     for (let i = 0; i < list.length; i++) {
@@ -1268,6 +1270,7 @@ async function speak(text, key, onEnd) {
       if (my !== speakToken) return;
       if (i + 1 < list.length) next = ttsBlob(list[i + 1]);
       player.src = url;
+      player.playbackRate = PREFS.rate; player.defaultPlaybackRate = PREFS.rate;
       await player.play();
       await new Promise(res => { player.onended = res; player.onpause = () => { if (my !== speakToken) res(); }; });
       if (my !== speakToken) return;
