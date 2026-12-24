@@ -75,8 +75,8 @@ async function pickPhotos(camera, max) {
   });
 }
 
-async function callFn(body) {
-  const { data, error } = await sb.functions.invoke(FN, { body });
+async function callFn(body, fn = FN) {
+  const { data, error } = await sb.functions.invoke(fn, { body });
   if (error) {
     let msg = error.message;
     try { const j = await error.context.json(); if (j?.error) msg = j.error; } catch {}
@@ -165,13 +165,13 @@ function volLabel(c, f) {
   return `🍅×${pomos(m)}（${c.status === "doing" ? "残り" : ""}約${hm(m)}${pg ? `・${pg}ページ` : ""}）`;
 }
 
-/* 学習計画：残りの章を、曜日ごとの勉強時間で前から順に割り振る（自分のペースで目安を補正） */
-function plan(book) {
+/* 学習計画：残りの章を、曜日ごとの勉強時間で前から順に割り振る（自分のペースで目安を補正）
+   alloc に「その日に、どの章を何分やるか」も入れる（毎日の計画表に使う） */
+function planCore(book, wk = weekMin(book)) {
   const chs = chaptersOf(book.id);
-  const res = {}, starts = {};
+  const res = {}, starts = {}, alloc = {};
   const today = ymd();
   let day = today;
-  const wk = weekMin(book);
   const pf = paceOf(book).f;
   const cap = d => wk[parseYmd(d).getDay()];
   const nextDay = () => { let g = 0; do { day = addDays(day, 1); left = cap(day); } while (left <= 0 && g++ < 14); };
@@ -186,10 +186,62 @@ function plan(book) {
     while (need > 0 && guard++ < 2000) {
       if (left <= 0) { nextDay(); continue; }
       const take = Math.min(need, left); need -= take; left -= take;
+      (alloc[day] ||= []).push({ cid: c.id, min: take });
     }
     res[c.id] = day; finish = day;
   }
-  return { dates: res, starts, finish };
+  return { dates: res, starts, finish, alloc };
+}
+const plan = book => planCore(book);
+
+/* 試験前の復習期間と、新しい範囲を終えておきたい最後の日 */
+const reviewDays = b => Math.max(0, Math.min(60, b.review_days ?? 7));
+const startTime = b => /^\d{1,2}:\d{2}$/.test(b.start_time || "") ? b.start_time : "05:30";
+function lastStudyDay(b) { return b.exam_date ? addDays(b.exam_date, -(reviewDays(b) + 1)) : null; }
+function clockAdd(hhmm, min) { const [h, m] = hhmm.split(":").map(Number); const t = h * 60 + m + Math.round(min); return `${Math.floor(t / 60) % 24}:${String(t % 60).padStart(2, "0")}`; }
+const clock = hhmm => hhmm.replace(/^0(\d):/, "$1:");
+// 今日から d までに使える勉強時間（分）
+function capacityUntil(b, last, wk = weekMin(b)) {
+  const today = ymd(); let n = 0;
+  if (!last || last < today) return 0;
+  for (let d = today, g = 0; d <= last && g < 1500; d = addDays(d, 1), g++) n += d === today ? Math.max(0, wk[parseYmd(d).getDay()] - minutesOn(d, b.id)) : wk[parseYmd(d).getDay()];
+  return n;
+}
+/* 遅れたときの組み直し案：曜日ごとの時間を少しずつ増やして、復習期間の前に終わる時間割を探す */
+function fitWeek(b) {
+  const last = lastStudyDay(b), base = weekMin(b);
+  if (!last || last < ymd()) return null;
+  for (let s = 1.05; s <= 4.01; s += 0.05) {
+    const w = base.map(m => m ? Math.min(180, Math.ceil(m * s / 15) * 15) : 0);
+    if (w.every((m, i) => m === base[i])) continue;
+    const p = planCore(b, w);
+    if (p.finish && p.finish <= last) return { w, p };
+    if (w.every(m => m === 0 || m === 180)) break;
+  }
+  return null;
+}
+/* 復習期間を短くすれば間に合うか（今の時間割のまま） */
+function fitReview(b, p) {
+  if (!b.exam_date || !p.finish) return null;
+  const r = daysBetween(p.finish, b.exam_date) - 1;
+  return r >= 0 && r < reviewDays(b) ? r : null;
+}
+/* 前に見た計画と比べて、終わらなかった予定があれば「組み直した」と伝える（1日1回だけ記録を更新） */
+function trackPlan(b, p, force = false) {
+  const today = ymd();
+  const snap = b.plan_snap;
+  if (!force && snap && snap.at === today) return snap.note || null;
+  let note = null;
+  if (!force && snap && snap.at < today && snap.ends) {
+    const missed = Object.entries(snap.ends).filter(([cid, d]) => d < today && chOf(cid) && chOf(cid).status !== "done").map(([cid]) => cid);
+    if (missed.length) note = { titles: missed.slice(0, 2).map(id => chOf(id).title), n: missed.length, from: snap.finish || null, to: p.finish || null };
+  }
+  const ends = {};
+  for (const [cid, d] of Object.entries(p.dates)) if (daysBetween(today, d) <= 30) ends[cid] = d;
+  const ns = { at: today, finish: p.finish || null, ends, note };
+  b.plan_snap = ns;
+  sb.from("sd_books").update({ plan_snap: ns }).eq("id", b.id).then(({ error }) => error && console.warn("plan_snap", error.message));
+  return note;
 }
 
 /* ================= router ================= */
@@ -277,7 +329,9 @@ VIEWS.shelf = () => {
 
 /* ================= 新しいブック / 設定 ================= */
 function bookForm(b) {
-  const v = b || { icon: "📘", color: "red", title: "", exam: "", exam_date: "", min_weekday: 45, min_holiday: 45 };
+  const prev = books.filter(x => !x.archived).at(-1);
+  const v = b || { icon: "📘", color: "red", title: "", exam: "", exam_date: "", min_weekday: 45, min_holiday: 45,
+    week_min: prev ? weekMin(prev) : null, start_time: prev ? startTime(prev) : "05:30", review_days: prev ? reviewDays(prev) : 7 };
   return `
     <div class="field"><label>アイコン</label><div class="seg" id="fIcon">${ICONS.map(i => `<button data-v="${i}" class="${v.icon === i ? "on" : ""}">${i}</button>`).join("")}</div></div>
     <div class="field"><label>ブックの名前</label><input class="inp" id="fTitle" value="${esc(v.title)}" placeholder="例：統計検定3級"></div>
@@ -285,7 +339,9 @@ function bookForm(b) {
     <div class="field"><label>色</label><div class="seg" id="fColor">${COLORS.map(c => `<button data-v="${c}" class="${v.color === c ? "on" : ""}"><span class="dot" style="background:var(--${c})"></span>${{ red: "赤", orange: "橙", yellow: "黄", green: "緑", blue: "青", purple: "紫", pink: "桃", brown: "茶", gray: "灰" }[c]}</button>`).join("")}</div></div>
     <div class="field"><label>受験日（未定なら空のまま）</label><input class="inp" type="date" id="fDate" value="${esc(v.exam_date || "")}"></div>
     <div class="field"><label>曜日ごとの勉強時間（予定はこの時間で組みます。「休み」の日は予定を入れません）</label>
-      <div class="week">${WD_ORDER.map(d => `<div class="wrow"><span class="wd ${d === 0 ? "sun" : d === 6 ? "sat" : ""}">${WD[d]}</span><div class="seg" id="fW${d}">${[0, 15, 30, 45, 60, 90, 120].map(m => `<button data-v="${m}" class="${weekMin(v)[d] === m ? "on" : ""}">${m ? m : "休み"}</button>`).join("")}</div></div>`).join("")}</div></div>`;
+      <div class="week">${WD_ORDER.map(d => `<div class="wrow"><span class="wd ${d === 0 ? "sun" : d === 6 ? "sat" : ""}">${WD[d]}</span><div class="seg" id="fW${d}">${[...new Set([0, 15, 30, 45, 60, 90, 120, weekMin(v)[d]])].sort((a, b) => a - b).map(m => `<button data-v="${m}" class="${weekMin(v)[d] === m ? "on" : ""}">${m ? m : "休み"}</button>`).join("")}</div></div>`).join("")}</div></div>
+    <div class="field"><label>勉強を始める時刻（毎日の計画表の時間はここから数えます）</label><input class="inp" type="time" id="fStart" value="${esc(startTime(v))}" style="max-width:160px"></div>
+    <div class="field"><label>試験前の復習期間（この日数は新しい範囲を入れず、復習にあてます）</label><div class="seg" id="fRev">${[...new Set([0, 3, 5, 7, 14, 21, reviewDays(v)])].sort((a, b) => a - b).map(n => `<button data-v="${n}" class="${reviewDays(v) === n ? "on" : ""}">${n ? n + "日" : "なし"}</button>`).join("")}</div></div>`;
 }
 function bindSeg(id) {
   const el = $(id);
@@ -298,6 +354,8 @@ function readForm() {
     title: $("fTitle").value.trim(), exam: $("fExam").value.trim() || null,
     exam_date: $("fDate").value || null,
     week_min: [0, 1, 2, 3, 4, 5, 6].map(d => +(seg("fW" + d) ?? 45)),
+    start_time: /^\d{1,2}:\d{2}$/.test($("fStart").value) ? $("fStart").value : "05:30",
+    review_days: +(seg("fRev") ?? 7),
   };
 }
 VIEWS.newBook = () => {
@@ -305,16 +363,20 @@ VIEWS.newBook = () => {
   app.innerHTML = `${crumb(items)}<div class="pgicon">✨</div><h1>新しいブック</h1>
     <p class="desc">試験や教材ごとに1冊。あとから変えられます。</p>
     ${bookForm()}
-    <div class="btns" style="margin-top:20px"><button class="btn full" id="save">作成する</button></div>`;
-  bindCrumb(items); ["fIcon", "fColor", "fW0", "fW1", "fW2", "fW3", "fW4", "fW5", "fW6"].forEach(bindSeg);
-  $("save").onclick = async () => {
+    <div class="btns" style="margin-top:20px;flex-direction:column"><button class="btn full" id="saveAi">🎯 作成して、AIに計画を作ってもらう</button><button class="btn ghost full" id="save">作成だけする（目次の写真などはあとで）</button></div>
+    <p class="small">AIの計画は、資格の名前と受験日から出題範囲を単位に分けて、上の時間割で試験日までの毎日に割り振ります。教科書がなくても作れます。</p>`;
+  bindCrumb(items); ["fIcon", "fColor", "fW0", "fW1", "fW2", "fW3", "fW4", "fW5", "fW6", "fRev"].forEach(bindSeg);
+  const create = async withAi => {
     const v = readForm();
     if (!v.title) { toast("名前を入れてください"); return; }
     const { data, error } = await sb.from("sd_books").insert(v).select("*").single();
     if (error) { toast("作れませんでした：" + error.message); return; }
     books.push(data);
     go("book", { bookId: data.id, tab: "plan" });
+    if (withAi) aiPlanSheet(data);
   };
+  $("save").onclick = () => create(false);
+  $("saveAi").onclick = () => create(true);
 };
 
 /* ================= ブック ================= */
@@ -329,17 +391,24 @@ VIEWS.book = () => {
   const items = [["📚 教科書", () => go("shelf")], [`${b.icon} ${b.title}`, () => {}]];
   const today = ymd();
   let paceBox = "";
+  const rv = reviewDays(b), last = lastStudyDay(b);
   if (chs.length && p.finish) {
     if (b.exam_date) {
-      const margin = daysBetween(p.finish, b.exam_date);
-      paceBox = margin >= 7
-        ? `<div class="callout green"><span class="ci">🎯</span><div>今のペースなら <b>${md_(p.finish)}</b> に一通り終わり、試験まで<b>${margin}日</b>復習にあてられます。</div></div>`
-        : margin >= 0
-          ? `<div class="callout yellow"><span class="ci">⚠️</span><div>一通り終わるのは <b>${md_(p.finish)}</b>。試験まで余裕が${margin}日しかありません。1日の目安を少し増やすと安心です。</div></div>`
-          : `<div class="callout red"><span class="ci">🚨</span><div>このペースだと試験日までに終わりません（終わるのは ${md_(p.finish)}）。1日の目安を増やすか、受験日を見直しましょう。</div></div>`;
+      const free = daysBetween(p.finish, b.exam_date) - 1; // 一通り終わってから試験前日までの日数
+      const fixBtn = `<div style="margin-top:8px"><button class="btn dark" id="rebuild">🔁 残りの日で組み直す</button></div>`;
+      paceBox = p.finish <= last
+        ? `<div class="callout green"><span class="ci">🎯</span><div>今のペースなら <b>${md_(p.finish)}</b> に一通り終わり、試験まで<b>${free}日</b>復習にあてられます${rv ? `（予定の復習期間は${rv}日）` : ""}。</div></div>`
+        : free >= 0
+          ? `<div class="callout yellow"><span class="ci">⚠️</span><div>一通り終わるのは <b>${md_(p.finish)}</b>。予定の復習期間${rv}日のうち、${free}日しか取れません。${fixBtn}</div></div>`
+          : `<div class="callout red"><span class="ci">🚨</span><div>このペースだと試験日までに終わりません（終わるのは ${md_(p.finish)}）。${fixBtn}</div></div>`;
     } else {
       paceBox = `<div class="callout"><span class="ci">🗓️</span><div>受験日は未定。今のペースなら <b>${md_(p.finish)}</b> ごろに一通り終わります（あと${daysBetween(today, p.finish) + 1}日）。</div></div>`;
     }
+  }
+  const shift = chs.length ? trackPlan(b, p) : null;
+  if (shift) {
+    const names = shift.titles.map(t => `「${esc(t)}」`).join("") + (shift.n > shift.titles.length ? `ほか${shift.n - shift.titles.length}つ` : "");
+    paceBox = `<div class="callout blue"><span class="ci">🔁</span><div>${names}が予定の日までに終わらなかったので、今日から組み直しました。${shift.from && shift.to && shift.from !== shift.to ? `一通り終わる日：${md_(shift.from)} → <b>${md_(shift.to)}</b>` : "一通り終わる日は変わりません。"}</div></div>` + paceBox;
   }
   app.innerHTML = `${crumb(items)}
     <div class="pgicon">${esc(b.icon)}</div>
@@ -355,6 +424,7 @@ VIEWS.book = () => {
     ${paceBox}
     <div class="vtabs" id="vtabs">
       <button data-t="plan">📋 カリキュラム</button>
+      <button data-t="days">🗓️ 毎日の計画</button>
       <button data-t="ask">💬 質問</button>
       <button data-t="quiz">✏️ 確認問題</button>
       <button data-t="set">⚙️ 設定</button>
@@ -362,8 +432,9 @@ VIEWS.book = () => {
     <div id="tabbody"></div>`;
   bindCrumb(items);
   $("pDate").onclick = () => setExamDate(b);
+  $("rebuild") && ($("rebuild").onclick = () => rebuildSheet(b));
   $("vtabs").querySelectorAll("button").forEach(x => { x.classList.toggle("on", x.dataset.t === S.tab); x.onclick = () => { S.tab = x.dataset.t; VIEWS.book(); }; });
-  ({ plan: tabPlan, quiz: tabQuiz, ask: tabAsk, set: tabSet })[S.tab](b, chs, p);
+  ({ plan: tabPlan, days: tabDays, quiz: tabQuiz, ask: tabAsk, set: tabSet })[S.tab](b, chs, p);
 };
 function setExamDate(b) {
   sheet(`<h3>受験日</h3><div class="field"><input class="inp" type="date" id="sDate" value="${esc(b.exam_date || "")}"></div>
@@ -371,10 +442,124 @@ function setExamDate(b) {
     const save = async v => {
       const { error } = await sb.from("sd_books").update({ exam_date: v }).eq("id", b.id);
       if (error) { toast("保存できませんでした"); return; }
-      b.exam_date = v; close(); render();
+      b.exam_date = v; trackPlan(b, plan(b), true); close(); render();
     };
     el.querySelector("#sSave").onclick = () => save(el.querySelector("#sDate").value || null);
     el.querySelector("#sClear").onclick = () => save(null);
+  });
+}
+
+/* ---- 毎日の計画表 ---- */
+function tabDays(b, chs, p) {
+  const body = $("tabbody");
+  const today = ymd();
+  if (!chs.length) {
+    body.innerHTML = `<div class="callout"><span class="ci">🗓️</span><div>まだ勉強の単位がありません。カリキュラムのタブで、資格の名前と受験日からAIに作ってもらうか、目次を撮ってください。</div></div>
+      <div class="btns"><button class="btn" id="aiPlan">🎯 AIに計画を作ってもらう</button></div>`;
+    $("aiPlan").onclick = () => aiPlanSheet(b);
+    return;
+  }
+  const wk = weekMin(b), st = startTime(b), rv = reviewDays(b), last = lastStudyDay(b);
+  const exam = b.exam_date && b.exam_date >= today ? b.exam_date : null;
+  const end = exam || p.finish || today;
+  const span = Math.min(daysBetween(today, end), 400);
+  const showN = S.daysAll ? span : Math.min(span, 41);
+  const rows = [];
+  let lastMonth = "";
+  for (let i = 0; i <= showN; i++) {
+    const d = addDays(today, i);
+    const mo = `${parseYmd(d).getFullYear()}年${parseYmd(d).getMonth() + 1}月`;
+    if (mo !== lastMonth) { rows.push(`<div class="dbgroup"><span>${mo}</span><span></span></div>`); lastMonth = mo; }
+    const items = p.alloc[d] || [];
+    const capD = wk[parseYmd(d).getDay()];
+    const isToday = d === today;
+    const head = `<span style="flex:none;width:76px;font-size:13.5px;${isToday ? "font-weight:600" : ""}">${md_(d)}${isToday ? `<div><span class="tag doing">今日</span></div>` : ""}</span>`;
+    let main = "";
+    if (exam && d === exam) {
+      main = `<span class="t"><b>🎯 試験日</b><div class="s">${esc(b.exam || b.title)}</div></span>`;
+    } else if (items.length) {
+      const total = items.reduce((n, x) => n + x.min, 0);
+      main = `<span class="t"><span class="small">${clock(st)}〜${clockAdd(st, total)}（${hm(total)}）</span>${items.map(x => {
+        const c = chOf(x.cid);
+        const cont = p.starts[x.cid] !== d, more = p.dates[x.cid] !== d;
+        return `<button style="display:block;text-align:left;width:100%;padding:2px 0" data-ch="${x.cid}">${esc(c.title)}<span class="small">　${cont ? "続き・" : ""}${hm(x.min)}${more ? "・次の日へ続く" : ""}</span></button>`;
+      }).join("")}</span>`;
+    } else if (exam && d > last) {
+      main = capD ? `<span class="t"><span class="small">${clock(st)}〜${clockAdd(st, capD)}（${hm(capD)}）</span><div>📝 試験前の復習：確認問題の復習と、苦手な章の見直し</div></span>`
+        : `<span class="t" style="color:var(--mu2)">休み</span>`;
+    } else if (!capD) {
+      main = `<span class="t" style="color:var(--mu2)">休み</span>`;
+    } else if (isToday && minutesOn(today, b.id) > 0) {
+      main = `<span class="t">✅ 今日の分は終わりました（${hm(minutesOn(today, b.id))}）</span>`;
+    } else {
+      main = `<span class="t" style="color:var(--mu)">予備日（遅れの取り戻しや復習に）</span>`;
+    }
+    rows.push(`<div class="r" style="align-items:flex-start;${isToday ? "background:var(--blue-bg);border-radius:4px" : ""}">${head}${main}</div>`);
+  }
+  const studyMin = Object.values(p.alloc).flat().reduce((n, x) => n + x.min, 0);
+  body.innerHTML = `
+    <div class="callout"><span class="ci">⏰</span><div>毎朝 <b>${clock(st)}</b> から・${esc(weekSummary(b))}${b.exam_date ? `・試験前${rv}日は復習` : ""}<br><span class="small">残りの勉強 ${hm(studyMin)}。章を完了したり記録をつけたりすると、残りの日で自動で組み直します。</span>
+      <div style="margin-top:6px"><button class="plain" id="chgTime" style="padding-left:0">⚙️ 時刻・曜日ごとの時間・復習期間を変える</button></div></div></div>
+    ${b.exam_date ? "" : `<div class="callout yellow"><span class="ci">📅</span><div>受験日を入れると、試験日までの計画と復習期間も表に入ります。<div style="margin-top:6px"><button class="btn ghost" id="setDate">受験日を入れる</button></div></div></div>`}
+    <div class="db">${rows.join("")}</div>
+    ${showN < span ? `<div class="btns"><button class="btn ghost full" id="allDays">${exam ? "試験日" : "終わる日"}までぜんぶ見る（あと${span - showN}日）</button></div>` : ""}`;
+  body.querySelectorAll("[data-ch]").forEach(x => x.onclick = () => go("chapter", { chapterId: x.dataset.ch }));
+  $("chgTime").onclick = () => { S.tab = "set"; VIEWS.book(); };
+  $("setDate") && ($("setDate").onclick = () => setExamDate(b));
+  $("allDays") && ($("allDays").onclick = () => { S.daysAll = true; VIEWS.book(); });
+}
+
+/* ---- 遅れたときの組み直し ---- */
+function rebuildSheet(b) {
+  const p = plan(b), fit = fitWeek(b), r = fitReview(b, p), base = weekMin(b), rv = reviewDays(b);
+  const diff = fit ? WD_ORDER.filter(d => fit.w[d] !== base[d]).map(d => `${WD[d]} ${base[d]}→${fit.w[d]}分`).join("、") : "";
+  sheet(`<h3>🔁 残りの日で組み直す</h3>
+    <p class="small" style="margin-top:0">今のままだと一通り終わるのは ${md_(p.finish)}。試験は ${md_(b.exam_date)}${rv ? `で、その前の${rv}日を復習にあてる予定です` : "です"}。</p>
+    <div class="menu">
+      ${fit ? `<button id="o1"><span class="i">⏰</span><span><b>1日の時間を増やす</b><div class="small">${esc(diff)}。${md_(fit.p.finish)} に終わり、復習期間も${rv}日取れます。休みの曜日はそのまま。</div></span></button>` : ""}
+      ${r !== null ? `<button id="o2"><span class="i">📝</span><span><b>復習期間を${r ? r + "日に" : "なしに"}短くする</b><div class="small">時間割はそのまま。${md_(p.finish)} に一通り終わります。</div></span></button>` : ""}
+      ${!fit && r === null ? `<div class="callout red" style="margin:6px 8px"><span class="ci">🚨</span><div>休みの曜日を変えずに1日3時間まで増やしても、試験日までに終わりません。休みの曜日に時間を入れるか、受験日を見直すか、カリキュラムの単位を減らしてください。</div></div>` : ""}
+      <button id="o3"><span class="i">⚙️</span><span><b>自分で時間割を変える</b><div class="small">曜日ごとの時間・休み・復習期間を選び直します</div></span></button>
+    </div>`, (el, close) => {
+    const save = async patch => {
+      const { error } = await sb.from("sd_books").update(patch).eq("id", b.id);
+      if (error) { toast("保存できませんでした"); return; }
+      Object.assign(b, patch); trackPlan(b, plan(b), true); close(); toast("組み直しました"); S.tab = "days"; render();
+    };
+    el.querySelector("#o1") && (el.querySelector("#o1").onclick = () => save({ week_min: fit.w }));
+    el.querySelector("#o2") && (el.querySelector("#o2").onclick = () => save({ review_days: r }));
+    el.querySelector("#o3").onclick = () => { close(); S.tab = "set"; VIEWS.book(); };
+  });
+}
+
+/* ---- 資格の名前と受験日から、AIに計画を作ってもらう ---- */
+function aiPlanSheet(b) {
+  sheet(`<h3>🎯 AIに計画を作ってもらう</h3>
+    <p class="small" style="margin-top:0">試験の出題範囲を勉強の単位に分けて、毎朝 ${clock(startTime(b))} からの時間割（${esc(weekSummary(b))}）で試験日までの毎日に割り振ります。</p>
+    <div class="field"><label>受けたい資格・試験</label><input class="inp" id="aExam" value="${esc(b.exam || b.title)}" placeholder="例：社会保険労務士試験"></div>
+    <div class="field"><label>受験日</label><input class="inp" type="date" id="aDate" value="${esc(b.exam_date || "")}"></div>
+    <div class="field"><label>使う教材（任意。書いておくと単位の分け方が合いやすくなります）</label><input class="inp" id="aMat" placeholder="例：〇〇の教科書と過去問題集"></div>
+    <p class="small">時間割や復習期間（いまは${reviewDays(b)}日）は、ブックの設定で変えられます。</p>
+    <div class="btns"><button class="btn full" id="aRun">計画を作る</button></div>`, (el, close) => {
+    el.querySelector("#aRun").onclick = async () => {
+      const exam = el.querySelector("#aExam").value.trim(), date = el.querySelector("#aDate").value || null, mat = el.querySelector("#aMat").value.trim();
+      if (!exam) { toast("資格の名前を入れてください"); return; }
+      if (date && date <= ymd()) { toast("受験日は明日以降の日付にしてください"); return; }
+      if (exam !== b.exam || date !== b.exam_date) {
+        const { error } = await sb.from("sd_books").update({ exam, exam_date: date }).eq("id", b.id);
+        if (error) { toast("保存できませんでした"); return; }
+        b.exam = exam; b.exam_date = date;
+      }
+      close();
+      const last = lastStudyDay(b);
+      const budget = last ? capacityUntil(b, last) : 0;
+      overlay(true, "AIが計画を作っています…", "30秒〜1分ほどかかります");
+      try {
+        const r = await callFn({ action: "syllabus", exam, exam_date: date, today: ymd(), budget_min: budget, review_days: reviewDays(b), material: mat, week: `毎朝${startTime(b)}から。${weekSummary(b)}` }, "study-plan");
+        tocDraft = { bookId: b.id, pics: [], ai: true, budget, typical: r.typical_hours || 0, rows: r.chapters.map(c => ({ ...c, pages: "", keep: true })), note: r.note || "" };
+        go("toc", { bookId: b.id });
+      } catch (e) { toast(e.message, 6000); } finally { overlay(false); }
+    };
   });
 }
 
@@ -383,12 +568,15 @@ function tabPlan(b, chs, p) {
   const pf = paceOf(b).f;
   if (!chs.length) {
     body.innerHTML = `
+      <div class="callout green"><span class="ci">🎯</span><div><b>資格の名前と受験日から計画を作る</b><br>教科書がなくても、AIが試験の出題範囲を勉強の単位に分けて、試験日までの毎日の計画にします。</div></div>
+      <div class="btns"><button class="btn" id="aiPlan">🎯 AIに計画を作ってもらう</button></div>
       <div class="callout blue"><span class="ci">📷</span><div><b>目次を撮ってカリキュラムを作りましょう</b><br>目次のページを撮ると、AIが勉強しやすい単位に分けて、1日の目安から予定を組みます。</div></div>
       <div class="btns"><button class="btn" id="tocCam">📷 目次を撮る</button><button class="btn ghost" id="tocLib">🖼 写真から選ぶ</button></div>
       <div class="callout"><span class="ci">📄</span><div><b>教科書をまるごと取り込むなら</b><br>PDFか、ページを撮った写真を取り込むと、章ごとに分けて「授業」を受けられます。</div></div>
       <div class="btns"><button class="btn ghost" id="pdfIn">📖 教科書を取り込む（PDF・写真）</button></div>
       <button class="addrow" id="addCh">＋ 自分で章を追加する</button>`;
     $("pdfIn").onclick = () => go("pdf", { bookId: b.id });
+    $("aiPlan").onclick = () => aiPlanSheet(b);
     $("tocCam").onclick = () => startToc(b, true);
     $("tocLib").onclick = () => startToc(b, false);
     $("addCh").onclick = () => editChapter(b, null);
@@ -483,13 +671,14 @@ VIEWS.toc = () => {
   const d = tocDraft;
   if (!b || !d) return go("book");
   const items = [["📚 教科書", () => go("shelf")], [`${b.icon} ${b.title}`, () => go("book", { tab: "plan" })]];
-  app.innerHTML = `${crumb(items)}<div class="pgicon">📷</div><h1>目次の読み取り</h1>
+  app.innerHTML = d.ai ? `${crumb(items)}<div class="pgicon">🎯</div><h1>AIが作った学習の単位</h1>
+    <p class="desc">${esc(b.exam || b.title)}${b.exam_date ? `（受験日 ${md_(b.exam_date)}）` : ""}の出題範囲を、勉強する順に並べました。</p><div id="rows"></div>` : `${crumb(items)}<div class="pgicon">📷</div><h1>目次の読み取り</h1>
     <div class="pics">${d.pics.map((p, i) => `<div class="pic"><img src="${p.url}"><button class="x" data-i="${i}">×</button></div>`).join("")}</div>
     <div class="btns"><button class="btn ghost" id="more">＋ ページを足す</button>${d.rows ? "" : `<button class="btn" id="run" ${d.pics.length ? "" : "disabled"}>読み取る</button>`}</div>
     <div id="rows"></div>`;
   bindCrumb(items);
   app.querySelectorAll(".pic .x").forEach(x => x.onclick = () => { d.pics.splice(+x.dataset.i, 1); VIEWS.toc(); });
-  $("more").onclick = async () => { const more = await pickPhotos(false, 8 - d.pics.length); d.pics.push(...more); d.rows = null; VIEWS.toc(); };
+  $("more") && ($("more").onclick = async () => { const more = await pickPhotos(false, 8 - d.pics.length); d.pics.push(...more); d.rows = null; VIEWS.toc(); });
   $("run") && ($("run").onclick = async () => {
     overlay(true, "目次を読んでいます…", "30秒〜1分ほどかかります");
     try {
@@ -502,12 +691,14 @@ VIEWS.toc = () => {
     const total = d.rows.filter(r => r.keep).reduce((n, r) => n + (r.est_min || 60), 0);
     $("rows").innerHTML = `
       ${d.note ? `<div class="callout yellow"><span class="ci">💡</span><div>${esc(d.note)}</div></div>` : ""}
-      <h2>読み取った単位（${d.rows.filter(r => r.keep).length}）</h2>
-      <p class="small">いらない行はチェックを外してください。合計の目安 ${hm(total)}</p>
+      <h2>${d.ai ? "勉強の単位" : "読み取った単位"}（${d.rows.filter(r => r.keep).length}）</h2>
+      <p class="small">いらない行はチェックを外してください。合計の目安 ${hm(total)}${d.ai && d.budget ? `／試験前の復習期間までに使える時間 ${hm(d.budget)}` : ""}${d.ai && d.typical ? `（合格に必要と言われる目安は約${d.typical}時間）` : ""}</p>
+      ${d.ai && d.budget && total > d.budget ? `<div class="callout red"><span class="ci">🚨</span><div>今の時間割だと、試験前の復習期間までに終わりません。作ったあと「残りの日で組み直す」で時間を増やすか、単位を減らしてください。</div></div>` : ""}
       <div class="db">${d.rows.map((r, i) => `
         <button class="r" data-i="${i}"><span class="chk ${r.keep ? "done" : ""}">${r.keep ? "✓" : ""}</span>
           <span class="t" style="${r.keep ? "" : "opacity:.4;text-decoration:line-through"}">${esc(r.title)}<div class="s">${r.part ? esc(r.part) + "　" : ""}${r.pages ? "p." + esc(r.pages) + "　" : ""}目安${hm(r.est_min || 60)}</div></span></button>`).join("")}</div>
-      <div class="btns" style="margin-top:16px"><button class="btn full" id="saveToc">この内容でカリキュラムを作る</button></div>`;
+      <div class="btns" style="margin-top:16px"><button class="btn full" id="saveToc">この内容で${d.ai ? "毎日の計画" : "カリキュラム"}を作る</button></div>
+      ${d.ai ? `<p class="small">出題範囲はAIの知識から作っています。試験の制度が変わっていることもあるので、最新の範囲は試験の公式の案内で確かめてください。</p>` : ""}`;
     $("rows").querySelectorAll("[data-i]").forEach(x => x.onclick = () => { const r = d.rows[+x.dataset.i]; r.keep = !r.keep; VIEWS.toc(); });
     $("saveToc").onclick = async () => {
       const base = Math.max(0, ...chaptersOf(b.id).map(x => x.ord));
@@ -520,8 +711,10 @@ VIEWS.toc = () => {
       if (error) { toast("保存できませんでした：" + error.message); return; }
       chapters.push(...data);
       d.pics.forEach(p => URL.revokeObjectURL(p.url)); tocDraft = null;
+      const wasAi = d.ai;
       toast(`${data.length}個の単位で計画を作りました`);
-      go("book", { tab: "plan" });
+      trackPlan(b, plan(b), true);
+      go("book", { tab: wasAi ? "days" : "plan" });
     };
   }
 };
@@ -568,13 +761,13 @@ function tabSet(b) {
     <hr>
     <div class="btns"><button class="btn ghost" id="arc">${b.archived ? "📤 本棚に戻す" : "📥 しまう（試験が終わったら）"}</button></div>
     <div class="btns"><button class="btn danger" id="del">🗑 ブックを削除</button></div>`;
-  ["fIcon", "fColor", "fW0", "fW1", "fW2", "fW3", "fW4", "fW5", "fW6"].forEach(bindSeg);
+  ["fIcon", "fColor", "fW0", "fW1", "fW2", "fW3", "fW4", "fW5", "fW6", "fRev"].forEach(bindSeg);
   $("save").onclick = async () => {
     const v = readForm();
     if (!v.title) { toast("名前を入れてください"); return; }
     const { error } = await sb.from("sd_books").update(v).eq("id", b.id);
     if (error) { toast("保存できませんでした"); return; }
-    Object.assign(b, v); toast("保存しました"); S.tab = "plan"; render();
+    Object.assign(b, v); trackPlan(b, plan(b), true); toast("保存しました"); S.tab = "days"; render();
   };
   $("arc").onclick = async () => {
     const { error } = await sb.from("sd_books").update({ archived: !b.archived }).eq("id", b.id);

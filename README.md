@@ -3,6 +3,9 @@
 資格試験の勉強を「ブック」ごとにまとめるアプリ。Notion風のデザイン。
 
 - 目次の写真 → AIが学習単位に分けてカリキュラム化、1日の目安時間から予定日を自動で割り振り
+- 資格の名前と受験日だけでも計画を作れる（AIが出題範囲を学習単位に分ける。関数 `study-plan`、モデルは `study/plan_model`、なければ `toc_model`）
+- 毎日の計画表（勉強を始める時刻＝既定 5:30 から、その日にやる単位と時間帯を試験日まで並べる。試験前の復習期間＝既定7日は新しい範囲を入れない）
+- 遅れたら組み直し（予定の日までに完了しなかった単位があると、今日から割り振り直したことを知らせる。復習期間に食い込むときは「1日の時間を増やす」「復習期間を短くする」を提案）。`sd_books.start_time` / `review_days` / `plan_snap`
 - 進捗（未着手・学習中・完了）、受験日までのペース判定
 - ポモドーロタイマー（集中が終わると勉強時間を自動記録）
 - カレンダー（勉強した日・時間をブックごとに色分け）
@@ -16,6 +19,6 @@
 構成
 - 画面：GitHub Pages（`index.html` / `app.js`）
 - データ：Supabase「quruquruyuki's Project」の `sd_books` / `sd_chapters` / `sd_sessions` / `sd_questions` / `sd_explains`（本人の記録だけ読める）
-- AI：Edge Function `study`（目次・問題・質問・Notionまとめ）と `study-lesson`（PDF読み取り・授業・AIの声）。APIキーは Supabase のシークレット `ANTHROPIC_API_KEY`、使えるのは `ALLOWED_EMAIL` のアカウントだけ
+- AI：Edge Function `study`（目次・問題・質問・Notionまとめ）、`study-plan`（資格名と受験日から学習の単位）と `study-lesson`（PDF読み取り・授業・AIの声）。APIキーは Supabase のシークレット `ANTHROPIC_API_KEY`、使えるのは `ALLOWED_EMAIL` のアカウントだけ
 - モデル：共通設定 `app_settings` の `study/toc_model`・`quiz_model`・`explain_model`
 - 写真・PDFは読み取りにだけ使い、保存しない（PDFはページごとの文字だけを sd_pages に保存）
