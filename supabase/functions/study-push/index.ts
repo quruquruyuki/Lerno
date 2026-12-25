@@ -1,8 +1,8 @@
-// 勉強ノート（study）のポモドーロ通知
+// Lerno（study）のポモドーロ通知
 // アプリが sd_timers に {timer_id, fire_at, title, body} を書いてこの関数を呼ぶ。
 // 関数は fire_at まで待ち、その行が残っていれば（一時停止・終了で消されていなければ）Web Push で通知する。
-// 長い待ち時間は処理時間の上限を超えないよう、自分自身を呼び直してリレーする（運動ログの休憩タイマーと同じしくみ）。
-// 通知の鍵（VAPID）は運動ログと共用（wl_secrets）。リレーの合言葉は sd_config の cron_key。
+// 長い待ち時間は処理時間の上限を超えないよう、自分自身を呼び直してリレーする（Gritlogの休憩タイマーと同じしくみ）。
+// 通知の鍵（VAPID）はGritlogと共用（wl_secrets）。リレーの合言葉は sd_config の cron_key。
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import webpush from "npm:web-push@3.6.7";
 import { createClient } from "npm:@supabase/supabase-js@2";
@@ -88,7 +88,7 @@ Deno.serve(async (req) => {
     const { data, error } = await admin.auth.getUser(jwt);
     if (error || !data.user) return json({ error: "ログインしてください" }, 401);
     if (body.test) {
-      const n = await send(data.user.id, "🍅 勉強ノート", "テスト通知です。ポモドーロが終わるとこう届きます", "test");
+      const n = await send(data.user.id, "🍅 Lerno", "テスト通知です。ポモドーロが終わるとこう届きます", "test");
       return json({ ok: true, sent: n });
     }
     if (!body.timer_id) return json({ error: "timer_id がありません" }, 400);
