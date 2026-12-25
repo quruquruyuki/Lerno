@@ -1081,7 +1081,7 @@ async function timerTick() {
   const t1 = $("tbTime"); if (t1) t1.textContent = `${mm}:${ss}`;
   const t2 = $("tmText"); if (t2) t2.textContent = `${mm}:${ss}`;
   const arc = $("tmArc"); if (arc) arc.style.strokeDashoffset = String(691 * (1 - r / modeLen(T.mode)));
-  document.title = T.state === "run" ? `${mm}:${ss} ${T.mode === "focus" ? "集中" : "休憩"}` : "勉強ノート";
+  document.title = T.state === "run" ? `${mm}:${ss} ${T.mode === "focus" ? "集中" : "休憩"}` : "Lerno";
 }
 setInterval(timerTick, 500);
 let lastLoad = Date.now();
@@ -1347,7 +1347,7 @@ VIEWS.calendar = () => {
 let signUpMode = false;
 VIEWS.auth = () => {
   app.innerHTML = `<section class="auth">
-    <div class="pgicon">📚</div><h1>勉強ノート</h1>
+    <div class="pgicon">📚</div><h1>Lerno</h1>
     <p class="desc">資格試験の計画・記録・確認問題をひとつに。</p>
     <form id="authForm">
       <div class="field"><input class="inp" id="email" type="email" placeholder="メールアドレス" autocomplete="email" required></div>

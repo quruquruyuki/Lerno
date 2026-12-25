@@ -1,6 +1,6 @@
 {
-  "name": "勉強ノート",
-  "short_name": "勉強ノート",
+  "name": "Lerno",
+  "short_name": "Lerno",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",

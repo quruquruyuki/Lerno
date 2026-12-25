@@ -1,4 +1,4 @@
-const CACHE = "sd-v18";
+const CACHE = "sd-v19";
 const SHELL = ["./", "index.html", "app.js", "config.js", "manifest.webmanifest", "icons/icon-192.png", "icons/apple-touch-icon.png"];
 self.addEventListener("install", e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)).then(() => self.skipWaiting())); });
 self.addEventListener("activate", e => {
@@ -21,8 +21,8 @@ self.addEventListener("fetch", e => {
 // ポモドーロの通知
 self.addEventListener("push", e => {
   let d = {};
-  try { d = e.data ? e.data.json() : {}; } catch { d = { title: "勉強ノート", body: e.data?.text() || "" }; }
-  e.waitUntil(self.registration.showNotification(d.title || "勉強ノート", {
+  try { d = e.data ? e.data.json() : {}; } catch { d = { title: "Lerno", body: e.data?.text() || "" }; }
+  e.waitUntil(self.registration.showNotification(d.title || "Lerno", {
     body: d.body || "", tag: d.tag || "pomodoro", renotify: true,
     icon: "icons/icon-192.png", badge: "icons/icon-192.png",
   }));
