@@ -1372,7 +1372,7 @@ VIEWS.auth = () => {
         if (error) throw error;
       }
     } catch (err) {
-      $("authMsg").textContent = err.message.includes("Invalid login") ? "メールアドレスかパスワードが違います。" : "エラー：" + err.message;
+      $("authMsg").textContent = err.message.includes("Invalid login") ? "メールアドレスかパスワードが違います。" : "エラー：" + err.message; window.Motion?.shake($("authMsg").closest("form")||$("authMsg").parentElement);
     } finally { $("authBtn").disabled = false; }
   };
 };
