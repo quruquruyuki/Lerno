@@ -22,3 +22,6 @@
 - AI：Edge Function `study`（目次・問題・質問・Notionまとめ）、`study-plan`（資格名と受験日から学習の単位）と `study-lesson`（PDF読み取り・授業・AIの声）。APIキーは Supabase のシークレット `ANTHROPIC_API_KEY`、使えるのは `ALLOWED_EMAIL` のアカウントだけ
 - モデル：共通設定 `app_settings` の `study/toc_model`・`quiz_model`・`explain_model`
 - 写真・PDFは読み取りにだけ使い、保存しない（PDFはページごとの文字だけを sd_pages に保存）
+
+## 動き
+全アプリ共通の動き（https://quruquruyuki.github.io/motion/）を読み込んでいます。ボタンの押し心地、読み込み中の文字、一覧の出方などが自動でつきます。止めたいときは `<html data-motion="off">`。
